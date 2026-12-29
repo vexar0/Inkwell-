@@ -1,0 +1,8 @@
+{
+  "name": "Inkwell",
+  "description": "E-ink optimized EPUB and PDF reader for Boox Palma 2 Pro with physical button mapping and Anna\u0027s Archive integration.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

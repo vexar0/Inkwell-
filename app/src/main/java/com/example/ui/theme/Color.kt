@@ -1,0 +1,36 @@
+package com.example.ui.theme
+
+import androidx.compose.ui.graphics.Color
+
+// Pure E-Ink (Carta 1300 / High-Contrast Monochrome & Kaleido 3)
+val EInkPaperWhite = Color(0xFFFFFFFF)
+val EInkSurfaceTint = Color(0xFFF6F5F0)
+val EInkInkBlack = Color(0xFF111111)
+val EInkInkSecondary = Color(0xFF4B4B4B)
+val EInkHairline = Color(0xFF1F1F1F)
+val EInkHairlineSubtle = Color(0xFFD0CEC7)
+val EInkOxblood = Color(0xFF8B2635)
+val EInkOxbloodContainer = Color(0xFFF7E7E9)
+val EInkHighlightYellow = Color(0xFFEBE4B8)
+
+// Warm Paper (Frontlight Warm / Rag Paper Sepia)
+val WarmPaperBg = Color(0xFFF5EFE0)
+val WarmPaperSurface = Color(0xFFECE4D0)
+val WarmPaperInk = Color(0xFF1E1A15)
+val WarmPaperInkSecondary = Color(0xFF5A5144)
+val WarmPaperHairline = Color(0xFF3E3529)
+val WarmPaperHairlineSubtle = Color(0xFFD2C6AE)
+val WarmPaperAccent = Color(0xFF8C3B2B)
+val WarmPaperAccentContainer = Color(0xFFEED9D3)
+val WarmHighlight = Color(0xFFE5D29A)
+
+// Night Ink (High-Contrast Dark / Inverted E-Ink)
+val NightInkBg = Color(0xFF0A0A0A)
+val NightInkSurface = Color(0xFF161616)
+val NightInkText = Color(0xFFF0EDE6)
+val NightInkSecondary = Color(0xFFA8A39A)
+val NightInkHairline = Color(0xFFE0DDD6)
+val NightInkHairlineSubtle = Color(0xFF33312E)
+val NightInkAccent = Color(0xFFD9826C)
+val NightInkAccentContainer = Color(0xFF331D18)
+val NightHighlight = Color(0xFF4A3D1D)
