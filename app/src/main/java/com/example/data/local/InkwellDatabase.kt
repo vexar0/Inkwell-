@@ -12,14 +12,18 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         UserProfileEntity::class,
         BookEntity::class,
         BookmarkEntity::class,
-        HighlightEntity::class
+        HighlightEntity::class,
+        ReadingGoalEntity::class,
+        GoalMilestoneEntity::class,
+        ReadingProgressLogEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class InkwellDatabase : RoomDatabase() {
     abstract fun libraryDao(): LibraryDao
     abstract fun profileDao(): ProfileDao
+    abstract fun readingGoalDao(): ReadingGoalDao
 
     companion object {
         const val DEFAULT_PROFILE_ID = 1L
@@ -56,6 +60,84 @@ abstract class InkwellDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Paperback edition sync & cached EPUB word count on books
+                db.execSQL("ALTER TABLE `books` ADD COLUMN `printPageCount` INTEGER")
+                db.execSQL("ALTER TABLE `books` ADD COLUMN `printEditionLabel` TEXT")
+                db.execSQL("ALTER TABLE `books` ADD COLUMN `printEditionIsbn` TEXT")
+                db.execSQL("ALTER TABLE `books` ADD COLUMN `estimatedWordCount` INTEGER NOT NULL DEFAULT 0")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `reading_goals` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `profileId` INTEGER NOT NULL,
+                        `bookId` INTEGER,
+                        `title` TEXT NOT NULL,
+                        `goalType` TEXT NOT NULL,
+                        `targetUnit` TEXT NOT NULL,
+                        `targetValue` INTEGER NOT NULL,
+                        `startBaselineValue` INTEGER NOT NULL,
+                        `startDateEpochDay` INTEGER NOT NULL,
+                        `dueDateEpochDay` INTEGER,
+                        `intervalType` TEXT NOT NULL,
+                        `intervalCount` INTEGER NOT NULL,
+                        `intervalSpanDays` INTEGER NOT NULL,
+                        `activeWeekdaysMask` INTEGER NOT NULL,
+                        `rebalancePolicy` TEXT NOT NULL,
+                        `manualBooksOffset` INTEGER NOT NULL,
+                        `isArchived` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `completedAt` INTEGER,
+                        FOREIGN KEY(`bookId`) REFERENCES `books`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_reading_goals_profileId` ON `reading_goals` (`profileId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_reading_goals_bookId` ON `reading_goals` (`bookId`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `goal_milestones` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `goalId` INTEGER NOT NULL,
+                        `orderIndex` INTEGER NOT NULL,
+                        `label` TEXT NOT NULL,
+                        `targetUnit` TEXT NOT NULL,
+                        `targetValue` INTEGER NOT NULL,
+                        `dueDateEpochDay` INTEGER NOT NULL,
+                        `completedAt` INTEGER,
+                        FOREIGN KEY(`goalId`) REFERENCES `reading_goals`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_goal_milestones_goalId` ON `goal_milestones` (`goalId`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `reading_progress_logs` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `profileId` INTEGER NOT NULL,
+                        `bookId` INTEGER NOT NULL,
+                        `dateEpochDay` INTEGER NOT NULL,
+                        `pagesReadDelta` INTEGER NOT NULL,
+                        `chaptersCompletedDelta` INTEGER NOT NULL,
+                        `endPageNumber` INTEGER NOT NULL,
+                        `endChapterIndex` INTEGER NOT NULL,
+                        `endProgressPercent` REAL NOT NULL,
+                        `updatedAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_reading_progress_logs_profileId_bookId_dateEpochDay` ON `reading_progress_logs` (`profileId`, `bookId`, `dateEpochDay`)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_reading_progress_logs_profileId` ON `reading_progress_logs` (`profileId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_reading_progress_logs_dateEpochDay` ON `reading_progress_logs` (`dateEpochDay`)")
+            }
+        }
+
         private val SEED_DEFAULT_PROFILE_CALLBACK = object : Callback() {
             override fun onCreate(db: SupportSQLiteDatabase) {
                 super.onCreate(db)
@@ -80,7 +162,7 @@ abstract class InkwellDatabase : RoomDatabase() {
                     InkwellDatabase::class.java,
                     "inkwell_library.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .addCallback(SEED_DEFAULT_PROFILE_CALLBACK)
                     .build()
                     .also { INSTANCE = it }

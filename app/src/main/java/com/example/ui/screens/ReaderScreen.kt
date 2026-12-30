@@ -87,8 +87,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.GoalStatusSnapshot
 import com.example.data.LibraryRepository
+import com.example.data.ReadingGoalRepository
 import com.example.data.local.AppPreferences
+import com.example.data.local.BookEntity
 import com.example.data.local.BookFormat
 import com.example.data.local.ButtonAction
 import com.example.data.local.FooterDisplayMode
@@ -125,10 +128,14 @@ private data class SavedReadingPosition(
 fun ReaderScreen(
     bookId: Long,
     libraryRepository: LibraryRepository,
+    readingGoalRepository: ReadingGoalRepository? = null,
+    bookGoalSnapshots: List<GoalStatusSnapshot> = emptyList(),
     preferences: AppPreferences,
     hardwareKeyController: HardwareKeyController,
     onUpdateDisplay: ((ReaderDisplaySettings) -> ReaderDisplaySettings) -> Unit,
     onUpdateButtons: ((PalmaButtonSettings) -> PalmaButtonSettings) -> Unit,
+    onOpenPaperbackSync: (BookEntity) -> Unit = {},
+    onOpenGoalSettings: () -> Unit = {},
     onTriggerRefresh: () -> Unit,
     onClose: () -> Unit
 ) {
@@ -166,6 +173,7 @@ fun ReaderScreen(
     var showTypographySheet by remember { mutableStateOf(false) }
     var showContentsSheet by remember { mutableStateOf(false) }
     var showSearchSheet by remember { mutableStateOf(false) }
+    var showGoalBreakdownSheet by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var searchHits by remember { mutableStateOf<List<BookSearchHit>>(emptyList()) }
     var pendingHighlightQuote by remember { mutableStateOf<String?>(null) }
@@ -192,6 +200,21 @@ fun ReaderScreen(
                 block.text.split(Regex("\\s+")).count { it.isNotBlank() }
             }.coerceAtLeast(1)
         } ?: emptyList()
+    }
+
+    // Persist exact parsed EPUB word count so ReadingGoalEngine can calculate stable standardized pages
+    LaunchedEffect(chapterWordCounts, book?.id) {
+        val currentBook = book ?: return@LaunchedEffect
+        if (!isPdf && chapterWordCounts.isNotEmpty()) {
+            val totalWords = chapterWordCounts.sum()
+            if (totalWords > 0 && currentBook.estimatedWordCount != totalWords) {
+                libraryRepository.updateEstimatedWordCount(currentBook.id, totalWords)
+            }
+        }
+    }
+
+    val resolvedGoals = remember(bookGoalSnapshots, preferences.goals) {
+        resolveReaderGoalUi(bookGoalSnapshots, preferences.goals)
     }
 
     val chapterRemainingMins = remember(chapterWordCounts, currentChapterIndex, currentPageInChapter, currentChapterPageCount) {
@@ -234,6 +257,7 @@ fun ReaderScreen(
 
     BackHandler {
         when {
+            showGoalBreakdownSheet -> showGoalBreakdownSheet = false
             showTypographySheet -> showTypographySheet = false
             showContentsSheet -> showContentsSheet = false
             showSearchSheet -> showSearchSheet = false
@@ -298,30 +322,60 @@ fun ReaderScreen(
         }
     }
 
-    fun persistProgress() {
-        val b = book ?: return
+    fun persistProgress(screenPageDelta: Int = 0) {
+        val beforeBook = book ?: return
         scope.launch {
             if (isPdf) {
                 val pct = ((pdfPageIndex + 1).toFloat() / pdfTotalPages.coerceAtLeast(1).toFloat())
                 libraryRepository.updateProgress(
-                    bookId = b.id,
+                    bookId = beforeBook.id,
                     chapterIndex = 0,
                     pageIndex = pdfPageIndex,
                     totalPages = pdfTotalPages,
                     progressPercent = pct
                 )
+                val afterBook = beforeBook.copy(
+                    currentChapterIndex = 0,
+                    currentPageIndex = pdfPageIndex,
+                    totalPages = pdfTotalPages,
+                    progressPercent = pct.coerceIn(0f, 1f),
+                    lastReadAt = System.currentTimeMillis()
+                )
+                val celebration = readingGoalRepository?.recordProgressFromReader(
+                    beforeBook = beforeBook,
+                    afterBook = afterBook,
+                    screenPageDelta = screenPageDelta
+                )
+                if (celebration != null) {
+                    showTransientHud(celebration)
+                }
             } else {
                 val epub = parsedEpub ?: return@launch
                 val totalCh = epub.chapters.size.coerceAtLeast(1)
                 val chapterFrac = (currentPageInChapter + 1).toFloat() / currentChapterPageCount.coerceAtLeast(1).toFloat()
                 val overallPct = ((currentChapterIndex + chapterFrac) / totalCh.toFloat()).coerceIn(0f, 1f)
                 libraryRepository.updateProgress(
-                    bookId = b.id,
+                    bookId = beforeBook.id,
                     chapterIndex = currentChapterIndex,
                     pageIndex = currentPageInChapter,
                     totalPages = totalCh,
                     progressPercent = overallPct
                 )
+                val afterBook = beforeBook.copy(
+                    currentChapterIndex = currentChapterIndex,
+                    currentPageIndex = currentPageInChapter,
+                    totalPages = totalCh,
+                    progressPercent = overallPct,
+                    lastReadAt = System.currentTimeMillis()
+                )
+                val celebration = readingGoalRepository?.recordProgressFromReader(
+                    beforeBook = beforeBook,
+                    afterBook = afterBook,
+                    screenPageDelta = screenPageDelta
+                )
+                if (celebration != null) {
+                    showTransientHud(celebration)
+                }
             }
         }
     }
@@ -333,7 +387,7 @@ fun ReaderScreen(
                 pdfZoom = 1f
                 pdfOffset = Offset.Zero
                 checkAutoRefresh()
-                persistProgress()
+                persistProgress(screenPageDelta = 1)
             } else {
                 showTransientHud("End of PDF")
             }
@@ -342,12 +396,12 @@ fun ReaderScreen(
             if (currentPageInChapter < currentChapterPageCount - 1) {
                 currentPageInChapter++
                 checkAutoRefresh()
-                persistProgress()
+                persistProgress(screenPageDelta = 1)
             } else if (currentChapterIndex < epub.chapters.lastIndex) {
                 currentChapterIndex++
                 currentPageInChapter = 0
                 checkAutoRefresh()
-                persistProgress()
+                persistProgress(screenPageDelta = 1)
             } else {
                 showTransientHud("End of book")
             }
@@ -593,6 +647,8 @@ fun ReaderScreen(
                     offset = pdfOffset,
                     currentBitmap = pdfCurrentBitmap,
                     clockText = clockText,
+                    footerGoalSnapshot = resolvedGoals.footerSnapshot,
+                    onOpenGoalBreakdown = { showGoalBreakdownSheet = true },
                     onBitmapReady = { pdfCurrentBitmap = it },
                     onTransform = { z, off ->
                         pdfZoom = z
@@ -621,6 +677,8 @@ fun ReaderScreen(
                     bookRemainingMins = bookRemainingMins,
                     clockText = clockText,
                     isBookmarked = isCurrentBookmarked,
+                    footerGoalSnapshot = resolvedGoals.footerSnapshot,
+                    onOpenGoalBreakdown = { showGoalBreakdownSheet = true },
                     onPageCountCalculated = { count ->
                         currentChapterPageCount = count.coerceAtLeast(1)
                         if (currentPageInChapter >= currentChapterPageCount) {
@@ -638,6 +696,15 @@ fun ReaderScreen(
                     }
                 )
             }
+        }
+
+        // Optional Top Edge Hairline Goal Bar (when configured in Goal Display Settings)
+        resolvedGoals.edgeBarSnapshot?.takeIf { !showOverlay }?.let { edgeSnap ->
+            InReaderTopGoalHairline(
+                snapshot = edgeSnap,
+                readerTheme = readerTheme,
+                modifier = Modifier.align(Alignment.TopCenter)
+            )
         }
 
         // Non-blocking Warmth / Night Comfort Amber Overlay over page content
@@ -754,6 +821,11 @@ fun ReaderScreen(
                 onNextChapter = { goNextChapter() },
                 onPrev = { goPrevPage() },
                 onNext = { goNextPage() },
+                goalSnapshots = resolvedGoals.overlaySnapshots,
+                onOpenGoalBreakdown = {
+                    showOverlay = false
+                    showGoalBreakdownSheet = true
+                },
                 modifier = Modifier.align(Alignment.BottomCenter)
             )
         }
@@ -858,6 +930,17 @@ fun ReaderScreen(
             onDismiss = { pendingHighlightQuote = null }
         )
     }
+
+    if (showGoalBreakdownSheet && book != null && bookGoalSnapshots.isNotEmpty()) {
+        InReaderGoalBreakdownSheet(
+            book = book!!,
+            snapshots = bookGoalSnapshots,
+            goalPrefs = preferences.goals,
+            onOpenPaperbackSync = { onOpenPaperbackSync(book!!) },
+            onOpenGoalSettings = onOpenGoalSettings,
+            onDismiss = { showGoalBreakdownSheet = false }
+        )
+    }
 }
 
 @Composable
@@ -875,6 +958,8 @@ private fun EpubReaderCanvas(
     bookRemainingMins: Int,
     clockText: String,
     isBookmarked: Boolean,
+    footerGoalSnapshot: GoalStatusSnapshot?,
+    onOpenGoalBreakdown: () -> Unit,
     onPageCountCalculated: (Int) -> Unit,
     onTap: (Offset, Float, Float) -> Unit,
     onSwipeNext: () -> Unit,
@@ -1054,7 +1139,7 @@ private fun EpubReaderCanvas(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable(onClick = onCycleFooter)
-                    .padding(horizontal = display.horizontalMarginDp.dp, vertical = 8.dp)
+                    .padding(horizontal = display.horizontalMarginDp.dp, vertical = 4.dp)
                     .testTag("reader_footer_bar"),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
@@ -1067,7 +1152,15 @@ private fun EpubReaderCanvas(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                Spacer(Modifier.width(10.dp))
+                if (footerGoalSnapshot != null) {
+                    Spacer(Modifier.width(8.dp))
+                    InReaderFooterGoalPill(
+                        snapshot = footerGoalSnapshot,
+                        readerTheme = readerTheme,
+                        onClick = onOpenGoalBreakdown
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
                 Text(
                     text = rightText,
                     style = MaterialTheme.typography.labelSmall,
@@ -1244,6 +1337,8 @@ private fun PdfReaderCanvas(
     offset: Offset,
     currentBitmap: Bitmap?,
     clockText: String,
+    footerGoalSnapshot: GoalStatusSnapshot?,
+    onOpenGoalBreakdown: () -> Unit,
     onBitmapReady: (Bitmap?) -> Unit,
     onTransform: (Float, Offset) -> Unit,
     onTap: (Offset, Float, Float) -> Unit,
@@ -1377,14 +1472,23 @@ private fun PdfReaderCanvas(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable(onClick = onCycleFooter)
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = if (display.pdfAutoCropMargins) "PDF • AUTO-CROP" else "PDF • ORIGINAL",
                     style = MaterialTheme.typography.labelSmall,
                     color = readerTheme.secondaryText
                 )
+                if (footerGoalSnapshot != null) {
+                    Spacer(Modifier.width(8.dp))
+                    InReaderFooterGoalPill(
+                        snapshot = footerGoalSnapshot,
+                        readerTheme = readerTheme,
+                        onClick = onOpenGoalBreakdown
+                    )
+                }
                 val pct = (((pageIndex + 1).toFloat() / totalPages.coerceAtLeast(1)) * 100).roundToInt()
                 val right = "Page ${pageIndex + 1} / $totalPages • $pct%"
                 Text(
@@ -1499,6 +1603,8 @@ private fun ReaderBottomBar(
     onNextChapter: () -> Unit,
     onPrev: () -> Unit,
     onNext: () -> Unit,
+    goalSnapshots: List<GoalStatusSnapshot> = emptyList(),
+    onOpenGoalBreakdown: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val inkColors = LocalInkwellColors.current
@@ -1512,6 +1618,13 @@ private fun ReaderBottomBar(
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 8.dp)
         ) {
+            if (goalSnapshots.isNotEmpty()) {
+                InReaderOverlayGoalStrip(
+                    snapshots = goalSnapshots,
+                    onOpenBreakdown = onOpenGoalBreakdown
+                )
+                Spacer(Modifier.height(8.dp))
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,

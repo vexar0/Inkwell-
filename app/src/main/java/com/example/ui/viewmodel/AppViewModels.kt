@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.LibraryRepository
 import com.example.data.local.AppPreferences
 import com.example.data.local.BookEntity
+import com.example.data.local.GoalPreferences
 import com.example.data.local.PalmaButtonSettings
 import com.example.data.local.PreferencesRepository
 import com.example.data.local.ReaderDisplaySettings
@@ -851,6 +852,10 @@ class SettingsViewModel(
         viewModelScope.launch { prefsRepo.updateZLibrary(transform) }
     }
 
+    fun updateGoals(transform: (GoalPreferences) -> GoalPreferences) {
+        viewModelScope.launch { prefsRepo.updateGoals(transform) }
+    }
+
     fun signInWithEmail(domain: String, email: String, password: String) {
         viewModelScope.launch {
             _isAuthBusy.value = true
@@ -973,6 +978,12 @@ class InkwellViewModelFactory(private val container: AppContainer) : ViewModelPr
                 SettingsViewModel(
                     container.preferencesRepository,
                     container.zLibraryRepository
+                ) as T
+            modelClass.isAssignableFrom(GoalsViewModel::class.java) ->
+                GoalsViewModel(
+                    container.readingGoalRepository,
+                    container.libraryRepository,
+                    container.preferencesRepository
                 ) as T
             else -> throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
         }

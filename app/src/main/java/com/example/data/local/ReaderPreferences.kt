@@ -244,6 +244,63 @@ data class UpdatePreferences(
     val skippedVersionTag: String = ""
 )
 
+enum class EpubPageMeasurementMode(val label: String, val subtitle: String) {
+    PAPERBACK_SYNC(
+        "Paperback Edition Sync",
+        "Match physical paperback page counts via Open Library or custom override (falls back to words/page)"
+    ),
+    STANDARDIZED_WORDS(
+        "Standardized Words/Page",
+        "Stable word-based page count unaffected by font size or margin changes"
+    ),
+    SCREEN_PAGES(
+        "Screen Pages (Layout)",
+        "Count actual screen turns based on your current reader typography"
+    );
+
+    companion object {
+        fun fromName(raw: String?): EpubPageMeasurementMode =
+            runCatching { valueOf(raw.orEmpty()) }.getOrDefault(PAPERBACK_SYNC)
+    }
+}
+
+enum class ReaderGoalDisplayStyle(val label: String, val shortLabel: String) {
+    FOOTER_METRIC("Footer Metric + Tap Details", "Footer"),
+    EDGE_PROGRESS_BAR("Top Edge Hairline", "Edge Bar"),
+    OVERLAY_ONLY("Reader Menu Overlay Only", "Menu Only"),
+    HIDDEN("Hidden While Reading", "Hidden");
+
+    companion object {
+        fun fromName(raw: String?): ReaderGoalDisplayStyle =
+            runCatching { valueOf(raw.orEmpty()) }.getOrDefault(FOOTER_METRIC)
+    }
+}
+
+data class GoalPreferences(
+    val epubPageMode: EpubPageMeasurementMode = EpubPageMeasurementMode.PAPERBACK_SYNC,
+    val wordsPerPage: Int = 275,
+    val generalDailyReaderStyle: ReaderGoalDisplayStyle = ReaderGoalDisplayStyle.FOOTER_METRIC,
+    val academicScheduleReaderStyle: ReaderGoalDisplayStyle = ReaderGoalDisplayStyle.FOOTER_METRIC,
+    val annualGoalReaderStyle: ReaderGoalDisplayStyle = ReaderGoalDisplayStyle.OVERLAY_ONLY,
+    val notificationsEnabled: Boolean = false,
+    val primaryReminderMinute: Int = 20 * 60, // 8:00 PM
+    val secondaryReminderMinute: Int = -1, // -1 = disabled; >= 0 = minute of day
+    val scheduledDaysOnly: Boolean = true,
+    val missedReadingNudgeEnabled: Boolean = true,
+    val deadlineLeadDays: Int = 2, // 0 = off, 1..5 days before academic meeting
+    val milestoneAlertsEnabled: Boolean = true,
+    val lastReminderEpochDay: Long = 0L
+) {
+    fun styleForGoalType(type: ReadingGoalType): ReaderGoalDisplayStyle = when (type) {
+        ReadingGoalType.DAILY_PAGES_ANY,
+        ReadingGoalType.DAILY_PAGES_BOOK -> generalDailyReaderStyle
+        ReadingGoalType.BOOK_TARGET_BY_DATE,
+        ReadingGoalType.BOOK_MEETING_SCHEDULE,
+        ReadingGoalType.FINISH_BOOK_BY_DATE -> academicScheduleReaderStyle
+        ReadingGoalType.ANNUAL_BOOKS -> annualGoalReaderStyle
+    }
+}
+
 data class AppPreferences(
     val activeProfileId: Long = InkwellDatabase.DEFAULT_PROFILE_ID,
     val askProfileOnLaunch: Boolean = true,
@@ -251,7 +308,8 @@ data class AppPreferences(
     val display: ReaderDisplaySettings = ReaderDisplaySettings(),
     val buttons: PalmaButtonSettings = PalmaButtonSettings(),
     val zlibrary: ZLibrarySettings = ZLibrarySettings(),
-    val updates: UpdatePreferences = UpdatePreferences()
+    val updates: UpdatePreferences = UpdatePreferences(),
+    val goals: GoalPreferences = GoalPreferences()
 )
 
 class PreferencesRepository(
@@ -323,10 +381,26 @@ class PreferencesRepository(
         const val RECENT_SEARCHES = "recent_searches"
         const val AUTO_CHECK_UPDATES = "auto_check_updates"
         const val SKIPPED_UPDATE_TAG = "skipped_update_tag"
+
+        // Per-profile Reading Goals & Notification preferences
+        const val GOAL_EPUB_PAGE_MODE = "goal_epub_page_mode"
+        const val GOAL_WORDS_PER_PAGE = "goal_words_per_page"
+        const val GOAL_STYLE_GENERAL_DAILY = "goal_style_general_daily"
+        const val GOAL_STYLE_ACADEMIC = "goal_style_academic"
+        const val GOAL_STYLE_ANNUAL = "goal_style_annual"
+        const val GOAL_NOTIF_ENABLED = "goal_notif_enabled"
+        const val GOAL_NOTIF_PRIMARY_MIN = "goal_notif_primary_min"
+        const val GOAL_NOTIF_SECONDARY_MIN = "goal_notif_secondary_min"
+        const val GOAL_NOTIF_SCHEDULED_ONLY = "goal_notif_scheduled_only"
+        const val GOAL_NOTIF_MISSED_NUDGE = "goal_notif_missed_nudge"
+        const val GOAL_NOTIF_DEADLINE_LEAD = "goal_notif_deadline_lead"
+        const val GOAL_NOTIF_MILESTONES = "goal_notif_milestones"
+        const val GOAL_NOTIF_LAST_DAY = "goal_notif_last_day"
     }
 
     private fun pStr(profileId: Long, name: String) = stringPreferencesKey("p_${profileId}_$name")
     private fun pInt(profileId: Long, name: String) = intPreferencesKey("p_${profileId}_$name")
+    private fun pLong(profileId: Long, name: String) = longPreferencesKey("p_${profileId}_$name")
     private fun pFloat(profileId: Long, name: String) = floatPreferencesKey("p_${profileId}_$name")
     private fun pBool(profileId: Long, name: String) = booleanPreferencesKey("p_${profileId}_$name")
 
@@ -446,6 +520,30 @@ class PreferencesRepository(
         )
     }
 
+    private fun readGoals(p: Preferences, profileId: Long): GoalPreferences {
+        return GoalPreferences(
+            epubPageMode = EpubPageMeasurementMode.fromName(p.readStr(profileId, ProfileFieldNames.GOAL_EPUB_PAGE_MODE)),
+            wordsPerPage = (p.readInt(profileId, ProfileFieldNames.GOAL_WORDS_PER_PAGE) ?: 275).coerceIn(150, 500),
+            generalDailyReaderStyle = ReaderGoalDisplayStyle.fromName(
+                p.readStr(profileId, ProfileFieldNames.GOAL_STYLE_GENERAL_DAILY)
+            ),
+            academicScheduleReaderStyle = ReaderGoalDisplayStyle.fromName(
+                p.readStr(profileId, ProfileFieldNames.GOAL_STYLE_ACADEMIC)
+            ),
+            annualGoalReaderStyle = p.readStr(profileId, ProfileFieldNames.GOAL_STYLE_ANNUAL)
+                ?.let { ReaderGoalDisplayStyle.fromName(it) }
+                ?: ReaderGoalDisplayStyle.OVERLAY_ONLY,
+            notificationsEnabled = p.readBool(profileId, ProfileFieldNames.GOAL_NOTIF_ENABLED) ?: false,
+            primaryReminderMinute = (p.readInt(profileId, ProfileFieldNames.GOAL_NOTIF_PRIMARY_MIN) ?: (20 * 60)).coerceIn(0, 1439),
+            secondaryReminderMinute = p.readInt(profileId, ProfileFieldNames.GOAL_NOTIF_SECONDARY_MIN) ?: -1,
+            scheduledDaysOnly = p.readBool(profileId, ProfileFieldNames.GOAL_NOTIF_SCHEDULED_ONLY) ?: true,
+            missedReadingNudgeEnabled = p.readBool(profileId, ProfileFieldNames.GOAL_NOTIF_MISSED_NUDGE) ?: true,
+            deadlineLeadDays = (p.readInt(profileId, ProfileFieldNames.GOAL_NOTIF_DEADLINE_LEAD) ?: 2).coerceIn(0, 7),
+            milestoneAlertsEnabled = p.readBool(profileId, ProfileFieldNames.GOAL_NOTIF_MILESTONES) ?: true,
+            lastReminderEpochDay = p[pLong(profileId, ProfileFieldNames.GOAL_NOTIF_LAST_DAY)] ?: 0L
+        )
+    }
+
     val preferencesFlow: Flow<AppPreferences> = dataStore.data.map { p ->
         val profileId = resolveProfileId(p)
         AppPreferences(
@@ -458,7 +556,8 @@ class PreferencesRepository(
             updates = UpdatePreferences(
                 autoCheckOnLaunch = p.readBool(profileId, ProfileFieldNames.AUTO_CHECK_UPDATES) ?: true,
                 skippedVersionTag = p.readStr(profileId, ProfileFieldNames.SKIPPED_UPDATE_TAG) ?: ""
-            )
+            ),
+            goals = readGoals(p, profileId)
         )
     }
 
@@ -599,6 +698,27 @@ class PreferencesRepository(
                 downloadsToday = 0,
                 downloadsLimit = 10
             )
+        }
+    }
+
+    suspend fun updateGoals(transform: (GoalPreferences) -> GoalPreferences) {
+        dataStore.edit { p ->
+            val pid = resolveProfileId(p)
+            val current = readGoals(p, pid)
+            val updated = transform(current)
+            p[pStr(pid, ProfileFieldNames.GOAL_EPUB_PAGE_MODE)] = updated.epubPageMode.name
+            p[pInt(pid, ProfileFieldNames.GOAL_WORDS_PER_PAGE)] = updated.wordsPerPage.coerceIn(150, 500)
+            p[pStr(pid, ProfileFieldNames.GOAL_STYLE_GENERAL_DAILY)] = updated.generalDailyReaderStyle.name
+            p[pStr(pid, ProfileFieldNames.GOAL_STYLE_ACADEMIC)] = updated.academicScheduleReaderStyle.name
+            p[pStr(pid, ProfileFieldNames.GOAL_STYLE_ANNUAL)] = updated.annualGoalReaderStyle.name
+            p[pBool(pid, ProfileFieldNames.GOAL_NOTIF_ENABLED)] = updated.notificationsEnabled
+            p[pInt(pid, ProfileFieldNames.GOAL_NOTIF_PRIMARY_MIN)] = updated.primaryReminderMinute.coerceIn(0, 1439)
+            p[pInt(pid, ProfileFieldNames.GOAL_NOTIF_SECONDARY_MIN)] = updated.secondaryReminderMinute.coerceIn(-1, 1439)
+            p[pBool(pid, ProfileFieldNames.GOAL_NOTIF_SCHEDULED_ONLY)] = updated.scheduledDaysOnly
+            p[pBool(pid, ProfileFieldNames.GOAL_NOTIF_MISSED_NUDGE)] = updated.missedReadingNudgeEnabled
+            p[pInt(pid, ProfileFieldNames.GOAL_NOTIF_DEADLINE_LEAD)] = updated.deadlineLeadDays.coerceIn(0, 7)
+            p[pBool(pid, ProfileFieldNames.GOAL_NOTIF_MILESTONES)] = updated.milestoneAlertsEnabled
+            p[pLong(pid, ProfileFieldNames.GOAL_NOTIF_LAST_DAY)] = updated.lastReminderEpochDay
         }
     }
 

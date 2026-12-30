@@ -2,6 +2,11 @@ name: Release APKs
 
 on:
   push:
+    branches:
+      - main
+    paths-ignore:
+      - "**.md"
+      - "LICENSE"
     tags:
       - "v*"
   workflow_dispatch:
@@ -32,6 +37,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -51,18 +58,42 @@ jobs:
           INPUT_TAG: ${{ inputs.tag_name }}
           INPUT_PRERELEASE: ${{ inputs.prerelease }}
           REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
           EVENT_NAME: ${{ github.event_name }}
           RUN_NUMBER: ${{ github.run_number }}
         run: |
+          SHOULD_RELEASE="true"
+          PRERELEASE="false"
+
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             TAG="$INPUT_TAG"
             PRERELEASE="$INPUT_PRERELEASE"
-          else
+          elif [ "$REF_TYPE" = "tag" ]; then
             TAG="$REF_NAME"
             if echo "$TAG" | grep -qiE '(alpha|beta|rc|pre)'; then
               PRERELEASE="true"
+            fi
+          else
+            # Push or merged PR to main: skip if this exact commit already has a v* release tag
+            git fetch --tags --force
+            EXISTING_HEAD_TAG="$(git tag --points-at HEAD 'v*' | head -n 1 || true)"
+            if [ -n "$EXISTING_HEAD_TAG" ]; then
+              echo "::notice::Commit already tagged as $EXISTING_HEAD_TAG; skipping automatic release."
+              echo "should_release=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+
+            LATEST_TAG="$(git tag -l 'v[0-9]*' | grep -E '^v[0-9]+\.[0-9]+(\.[0-9]+)?$' | sort -V | tail -n 1 || true)"
+            if [ -z "$LATEST_TAG" ]; then
+              TAG="v1.0.1"
             else
-              PRERELEASE="false"
+              CLEAN="${LATEST_TAG#v}"
+              IFS='.' read -r MAJ MIN PAT <<< "$CLEAN"
+              MAJ="${MAJ:-1}"
+              MIN="${MIN:-0}"
+              PAT="${PAT:-0}"
+              NEXT_PAT=$(( PAT + 1 ))
+              TAG="v${MAJ}.${MIN}.${NEXT_PAT}"
             fi
           fi
 
@@ -85,6 +116,7 @@ jobs:
             VERSION_CODE=1
           fi
 
+          echo "should_release=$SHOULD_RELEASE" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
           echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
@@ -93,6 +125,7 @@ jobs:
 
       - name: Verify signing secrets and decode release keystore
         id: signing
+        if: steps.version.outputs.should_release == 'true'
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
@@ -116,12 +149,15 @@ jobs:
           echo "keystore_path=$KEYSTORE_FILE" >> "$GITHUB_OUTPUT"
 
       - name: Make gradlew executable
+        if: steps.version.outputs.should_release == 'true'
         run: chmod +x gradlew
 
       - name: Run unit tests
+        if: steps.version.outputs.should_release == 'true'
         run: ./gradlew :app:testDebugUnitTest --no-daemon
 
       - name: Build signed arm64-v8a and universal release APKs
+        if: steps.version.outputs.should_release == 'true'
         env:
           KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
@@ -135,6 +171,7 @@ jobs:
 
       - name: Stage release APKs and SHA-256 checksums
         id: artifacts
+        if: steps.version.outputs.should_release == 'true'
         run: |
           TAG="${{ steps.version.outputs.tag }}"
           OUT_DIR="$RUNNER_TEMP/release-assets"
@@ -162,6 +199,7 @@ jobs:
           echo "out_dir=$OUT_DIR" >> "$GITHUB_OUTPUT"
 
       - name: Upload APKs as workflow artifacts
+        if: steps.version.outputs.should_release == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: inkwell-${{ steps.version.outputs.tag }}-apks
@@ -169,9 +207,11 @@ jobs:
           retention-days: 30
 
       - name: Publish GitHub Release
+        if: steps.version.outputs.should_release == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.tag }}
+          target_commitish: ${{ github.sha }}
           name: Inkwell ${{ steps.version.outputs.tag }}
           prerelease: ${{ steps.version.outputs.prerelease == 'true' }}
           generate_release_notes: true

@@ -63,6 +63,25 @@ interface LibraryDao {
     @Query("UPDATE books SET isFavorite = :isFavorite WHERE id = :bookId")
     suspend fun updateFavorite(bookId: Long, isFavorite: Boolean)
 
+    @Query(
+        """
+        UPDATE books
+        SET printPageCount = :printPageCount,
+            printEditionLabel = :printEditionLabel,
+            printEditionIsbn = :printEditionIsbn
+        WHERE id = :bookId
+        """
+    )
+    suspend fun updatePrintEdition(
+        bookId: Long,
+        printPageCount: Int?,
+        printEditionLabel: String?,
+        printEditionIsbn: String?
+    )
+
+    @Query("UPDATE books SET estimatedWordCount = :wordCount WHERE id = :bookId")
+    suspend fun updateEstimatedWordCount(bookId: Long, wordCount: Int)
+
     @Query("DELETE FROM books WHERE id = :bookId")
     suspend fun deleteBookById(bookId: Long)
 

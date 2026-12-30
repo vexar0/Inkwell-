@@ -57,6 +57,26 @@ class LibraryRepository(
         dao.updateFavorite(book.id, !book.isFavorite)
     }
 
+    suspend fun updatePrintEdition(
+        bookId: Long,
+        printPageCount: Int?,
+        printEditionLabel: String?,
+        printEditionIsbn: String?
+    ) {
+        dao.updatePrintEdition(
+            bookId = bookId,
+            printPageCount = printPageCount?.takeIf { it > 0 },
+            printEditionLabel = printEditionLabel?.trim()?.takeIf { it.isNotBlank() },
+            printEditionIsbn = printEditionIsbn?.trim()?.takeIf { it.isNotBlank() }
+        )
+    }
+
+    suspend fun updateEstimatedWordCount(bookId: Long, wordCount: Int) {
+        if (wordCount > 0) {
+            dao.updateEstimatedWordCount(bookId, wordCount)
+        }
+    }
+
     suspend fun addBookmark(
         bookId: Long,
         chapterIndex: Int,

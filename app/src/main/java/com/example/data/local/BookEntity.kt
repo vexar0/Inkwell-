@@ -44,7 +44,11 @@ data class BookEntity(
     val progressPercent: Float = 0f,
     val addedAt: Long = System.currentTimeMillis(),
     val lastReadAt: Long = 0L,
-    val isFavorite: Boolean = false
+    val isFavorite: Boolean = false,
+    val printPageCount: Int? = null,
+    val printEditionLabel: String? = null,
+    val printEditionIsbn: String? = null,
+    val estimatedWordCount: Int = 0
 )
 
 @Entity(

@@ -21,4 +21,12 @@
     <string name="profile_add_label">Add Profile</string>
     <string name="update_check_title">App Updates</string>
     <string name="update_open_github">Open Release on GitHub</string>
+    <string name="goals_title">Reading Goals</string>
+    <string name="goals_empty_title">Set a reading goal or syllabus</string>
+    <string name="goals_empty_subtitle">Track daily pages, annual challenges, or multi-meeting academic deadlines with automatic catch-up pacing.</string>
+    <string name="widget_goals_label">Inkwell Reading Goals</string>
+    <string name="widget_goals_description">Adaptive E-Ink reading pace, daily progress, and academic meeting countdowns for Boox Palma 2 Pro.</string>
+    <string name="notif_channel_reminders_name">Reading Reminders</string>
+    <string name="notif_channel_deadlines_name">Academic Deadlines</string>
+    <string name="notif_channel_milestones_name">Goal Milestones</string>
 </resources>

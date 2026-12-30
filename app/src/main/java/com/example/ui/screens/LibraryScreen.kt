@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
@@ -34,9 +35,11 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.TravelExplore
 import androidx.compose.material.icons.filled.ViewAgenda
 import androidx.compose.material3.Button
@@ -76,12 +79,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.local.BookEntity
+import com.example.data.local.ReadingGoalType
 import com.example.data.local.UserProfileEntity
 import com.example.ui.components.BookCoverThumbnail
 import com.example.ui.components.EInkCard
 import com.example.ui.components.FormatBadge
 import com.example.ui.components.formatFileSize
 import com.example.ui.theme.LocalInkwellColors
+import com.example.ui.viewmodel.GoalsUiState
 import com.example.ui.viewmodel.LibraryFilter
 import com.example.ui.viewmodel.LibraryViewModel
 import com.example.ui.viewmodel.UpdateUiState
@@ -92,7 +97,12 @@ import kotlin.math.roundToInt
 fun LibraryScreen(
     viewModel: LibraryViewModel,
     activeProfile: UserProfileEntity?,
+    goalsState: GoalsUiState = GoalsUiState(),
     updateState: UpdateUiState = UpdateUiState(),
+    onOpenGoalsManager: () -> Unit = {},
+    onQuickCreateGoal: (ReadingGoalType) -> Unit = {},
+    onSetGoalForBook: (BookEntity) -> Unit = {},
+    onSyncPaperbackForBook: (BookEntity) -> Unit = {},
     onOpenUpdateSheet: () -> Unit = {},
     onDismissUpdateBanner: () -> Unit = {},
     onOpenBook: (Long) -> Unit,
@@ -294,6 +304,10 @@ fun LibraryScreen(
 
         if (state.books.isEmpty() && state.selectedFilter == LibraryFilter.ALL && state.searchQuery.isBlank()) {
             EmptyLibraryView(
+                goalsState = goalsState,
+                onOpenGoalsManager = onOpenGoalsManager,
+                onQuickCreateGoal = onQuickCreateGoal,
+                onOpenBook = onOpenBook,
                 onImportClick = openImportPicker,
                 onSearchArchiveClick = onGoToArchive,
                 onLoadGuideClick = {
@@ -329,6 +343,16 @@ fun LibraryScreen(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
+                if (state.selectedFilter == LibraryFilter.ALL && state.searchQuery.isBlank()) {
+                    item(key = "goals_summary_grid", span = { GridItemSpan(maxLineSpan) }) {
+                        LibraryReadingGoalsSummaryCard(
+                            goalsState = goalsState,
+                            onOpenGoalsManager = onOpenGoalsManager,
+                            onQuickCreateGoal = onQuickCreateGoal,
+                            onOpenBook = onOpenBook
+                        )
+                    }
+                }
                 items(state.books, key = { it.id }) { book ->
                     LibraryGridCard(
                         book = book,
@@ -343,6 +367,17 @@ fun LibraryScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
+                if (state.selectedFilter == LibraryFilter.ALL && state.searchQuery.isBlank()) {
+                    item(key = "goals_summary_list") {
+                        LibraryReadingGoalsSummaryCard(
+                            goalsState = goalsState,
+                            onOpenGoalsManager = onOpenGoalsManager,
+                            onQuickCreateGoal = onQuickCreateGoal,
+                            onOpenBook = onOpenBook
+                        )
+                    }
+                }
+
                 state.continueReadingBook?.takeIf {
                     state.selectedFilter == LibraryFilter.ALL && state.searchQuery.isBlank()
                 }?.let { current ->
@@ -430,6 +465,51 @@ fun LibraryScreen(
                     Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null)
                     Spacer(Modifier.width(14.dp))
                     Text("Open in Reader", style = MaterialTheme.typography.titleMedium)
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .clickable {
+                            selectedBookForMenu = null
+                            onSetGoalForBook(book)
+                        }
+                        .testTag("book_menu_set_goal"),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.Flag, contentDescription = null, tint = inkColors.accentRibbon)
+                    Spacer(Modifier.width(14.dp))
+                    Text("Set Reading Goal / Schedule", style = MaterialTheme.typography.titleMedium)
+                }
+
+                if (!book.format.equals("pdf", ignoreCase = true)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .clickable {
+                                selectedBookForMenu = null
+                                onSyncPaperbackForBook(book)
+                            }
+                            .testTag("book_menu_sync_paperback"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.Sync, contentDescription = null)
+                        Spacer(Modifier.width(14.dp))
+                        Column {
+                            Text("Sync Paperback Page Count", style = MaterialTheme.typography.titleMedium)
+                            book.printPageCount?.let { printPages ->
+                                Text(
+                                    text = "$printPages pp. • ${book.printEditionLabel ?: "Synced edition"}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = inkColors.accentRibbon,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
                 }
 
                 Row(
@@ -701,6 +781,10 @@ private fun LibraryGridCard(
 
 @Composable
 private fun EmptyLibraryView(
+    goalsState: GoalsUiState,
+    onOpenGoalsManager: () -> Unit,
+    onQuickCreateGoal: (ReadingGoalType) -> Unit,
+    onOpenBook: (Long) -> Unit,
     onImportClick: () -> Unit,
     onSearchArchiveClick: () -> Unit,
     onLoadGuideClick: () -> Unit
@@ -715,6 +799,15 @@ private fun EmptyLibraryView(
         contentPadding = PaddingValues(horizontal = 24.dp, vertical = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        item(key = "empty_goals_summary") {
+            LibraryReadingGoalsSummaryCard(
+                goalsState = goalsState,
+                onOpenGoalsManager = onOpenGoalsManager,
+                onQuickCreateGoal = onQuickCreateGoal,
+                onOpenBook = onOpenBook
+            )
+            Spacer(Modifier.height(16.dp))
+        }
         item {
             Surface(
                 shape = MaterialTheme.shapes.medium,

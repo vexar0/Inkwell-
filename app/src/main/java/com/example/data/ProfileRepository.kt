@@ -12,7 +12,9 @@ import kotlinx.coroutines.flow.first
 class ProfileRepository(
     private val profileDao: ProfileDao,
     private val libraryRepository: LibraryRepository,
-    private val preferencesRepository: PreferencesRepository
+    private val preferencesRepository: PreferencesRepository,
+    private val onProfileSelected: suspend (Long) -> Unit = {},
+    private val onProfileDeleted: suspend (Long) -> Unit = {}
 ) {
     val profilesWithCounts: Flow<List<ProfileWithBookCount>> = profileDao.observeProfilesWithCounts()
     val activeProfileId: Flow<Long> = preferencesRepository.activeProfileIdFlow
@@ -111,6 +113,7 @@ class ProfileRepository(
     suspend fun selectProfile(profileId: Long) {
         profileDao.touchLastActive(profileId)
         preferencesRepository.setActiveProfileId(profileId)
+        onProfileSelected(profileId)
     }
 
     suspend fun setAskProfileOnLaunch(ask: Boolean) {
@@ -118,7 +121,7 @@ class ProfileRepository(
     }
 
     /**
-     * Deletes a profile along with its private books, bookmarks, highlights, and preferences.
+     * Deletes a profile along with its private books, goals, logs, bookmarks, highlights, and preferences.
      * Shared Z-Library EAPI credentials remain untouched.
      */
     suspend fun deleteProfile(profileId: Long): Result<Long> {
@@ -126,6 +129,7 @@ class ProfileRepository(
         if (all.size <= 1) {
             return Result.failure(IllegalStateException("At least one reader profile is required."))
         }
+        onProfileDeleted(profileId)
         libraryRepository.deleteAllBooksForProfile(profileId)
         preferencesRepository.clearPreferencesForProfile(profileId)
         profileDao.deleteProfileById(profileId)
@@ -136,6 +140,7 @@ class ProfileRepository(
             remaining.first().id.also {
                 preferencesRepository.setActiveProfileId(it)
                 profileDao.touchLastActive(it)
+                onProfileSelected(it)
             }
         } else {
             activeId

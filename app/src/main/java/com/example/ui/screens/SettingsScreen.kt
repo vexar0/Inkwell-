@@ -75,6 +75,7 @@ fun SettingsScreen(
     onStartApkDownload: () -> Unit = {},
     onCancelApkDownload: () -> Unit = {},
     onToggleAutoCheckUpdates: (Boolean) -> Unit = {},
+    onOpenGoalsManager: () -> Unit = {},
     onSwitchProfile: () -> Unit,
     onManageProfiles: () -> Unit,
     onEditActiveProfile: () -> Unit,
@@ -244,6 +245,16 @@ fun SettingsScreen(
                         }
                     }
                 }
+            }
+
+            // Reading Goals, EPUB Page Measurement (Paperback Sync) & Configurable Notifications
+            item {
+                ReadingGoalSettingsCards(
+                    goalPrefs = prefs.goals,
+                    profileLabel = profileLabel,
+                    onUpdateGoals = viewModel::updateGoals,
+                    onOpenGoalsManager = onOpenGoalsManager
+                )
             }
 
             // Direct Z-Library EAPI Account & Quota Card (ONLY SHARED CREDENTIALS)

@@ -231,4 +231,153 @@ class OpenLibraryRepository {
             results
         }.getOrDefault(emptyList())
     }
+
+    /**
+     * Searches Open Library Works & Editions API for print/paperback editions of a book
+     * so reflowable EPUB page goals can sync cleanly to a specific physical paperback's page count.
+     */
+    suspend fun searchPaperbackEditions(
+        title: String,
+        author: String,
+        isbn: String? = null
+    ): List<PaperbackEditionOption> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanIsbn = isbn?.replace("-", "")?.trim()?.takeIf { it.length in listOf(10, 13) }
+            val urlBuilder = "https://openlibrary.org/search.json".toHttpUrl().newBuilder()
+                .addQueryParameter("limit", "3")
+                .addQueryParameter(
+                    "fields",
+                    "key,title,author_name,first_publish_year,isbn,publisher,number_of_pages_median"
+                )
+            if (cleanIsbn != null) {
+                urlBuilder.addQueryParameter("isbn", cleanIsbn)
+            } else {
+                urlBuilder.addQueryParameter("title", title.take(100))
+                val primaryAuthor = author.substringBefore(',').substringBefore(';').trim()
+                if (primaryAuthor.isNotBlank() &&
+                    !primaryAuthor.equals("Unknown Author", true) &&
+                    !primaryAuthor.equals("PDF Document", true)
+                ) {
+                    urlBuilder.addQueryParameter("author", primaryAuthor.take(60))
+                }
+            }
+
+            val req = Request.Builder()
+                .url(urlBuilder.build())
+                .header("User-Agent", "InkwellPalma/1.0 (Android E-Ink Reader; Paperback Edition Sync)")
+                .build()
+
+            val searchJson = client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@withContext emptyList()
+                JSONObject(resp.body?.string().orEmpty())
+            }
+
+            val docs = searchJson.optJSONArray("docs") ?: return@withContext emptyList()
+            if (docs.length() == 0) return@withContext emptyList()
+
+            val options = mutableListOf<PaperbackEditionOption>()
+            val firstDoc = docs.getJSONObject(0)
+            val workKey = firstDoc.optString("key").trim()
+            val medianPages = firstDoc.optInt("number_of_pages_median", 0)
+            val workTitle = firstDoc.optString("title").trim().ifBlank { title }
+
+            if (workKey.startsWith("/works/")) {
+                val safeKey = workKey.replace(Regex("[^a-zA-Z0-9/_-]"), "")
+                val editionsReq = Request.Builder()
+                    .url("https://openlibrary.org$safeKey/editions.json?limit=35")
+                    .header("User-Agent", "InkwellPalma/1.0 (Android E-Ink Reader; Paperback Edition Sync)")
+                    .build()
+
+                client.newCall(editionsReq).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val edJson = JSONObject(resp.body?.string().orEmpty())
+                        val entries = edJson.optJSONArray("entries")
+                        if (entries != null) {
+                            for (i in 0 until entries.length()) {
+                                val entry = entries.optJSONObject(i) ?: continue
+                                val pageCount = entry.optInt("number_of_pages", 0)
+                                if (pageCount !in 15..5000) continue
+
+                                val physicalFormat = entry.optString("physical_format").trim()
+                                val publisher = entry.optJSONArray("publishers")?.optString(0)?.trim().orEmpty()
+                                val publishDate = entry.optString("publish_date").trim()
+                                val isbn13 = entry.optJSONArray("isbn_13")?.optString(0)?.trim()
+                                val isbn10 = entry.optJSONArray("isbn_10")?.optString(0)?.trim()
+                                val edIsbn = isbn13?.takeIf { it.isNotBlank() } ?: isbn10?.takeIf { it.isNotBlank() }
+                                val edKey = entry.optString("key").ifBlank { "ed_$i" }
+                                val isPaperback = physicalFormat.contains("paper", ignoreCase = true) ||
+                                    physicalFormat.contains("soft", ignoreCase = true) ||
+                                    physicalFormat.contains("mass market", ignoreCase = true)
+
+                                val displayParts = buildList {
+                                    if (publisher.isNotBlank()) add(publisher.take(36))
+                                    if (physicalFormat.isNotBlank()) add(physicalFormat.take(24))
+                                    if (publishDate.isNotBlank()) add(publishDate.take(12))
+                                }
+                                val label = if (displayParts.isNotEmpty()) {
+                                    displayParts.joinToString(" • ")
+                                } else {
+                                    "$workTitle (Print Edition)"
+                                }
+
+                                options.add(
+                                    PaperbackEditionOption(
+                                        editionKey = edKey,
+                                        label = label,
+                                        publisher = publisher.ifBlank { "Print Edition" },
+                                        physicalFormat = physicalFormat.ifBlank { "Print" },
+                                        publishDate = publishDate.ifBlank { null },
+                                        isbn = edIsbn,
+                                        pageCount = pageCount,
+                                        isPaperback = isPaperback
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Sort paperback editions with publisher & ISBN first, deduplicating identical (publisher, pageCount) pairs
+            val deduped = options
+                .sortedWith(
+                    compareByDescending<PaperbackEditionOption> { it.isPaperback }
+                        .thenByDescending { it.isbn != null }
+                        .thenByDescending { it.publisher != "Print Edition" }
+                )
+                .distinctBy { "${it.publisher.lowercase()}_${it.pageCount}" }
+                .take(14)
+                .toMutableList()
+
+            // Always include the Open Library median print page count as a clean fallback option if available
+            if (medianPages in 15..5000 && deduped.none { it.pageCount == medianPages }) {
+                deduped.add(
+                    0,
+                    PaperbackEditionOption(
+                        editionKey = "median_$workKey",
+                        label = "Open Library Standard Print Median",
+                        publisher = "Open Library Median",
+                        physicalFormat = "Paperback / Print",
+                        publishDate = firstDoc.optInt("first_publish_year", 0).takeIf { it > 0 }?.toString(),
+                        isbn = firstDoc.optJSONArray("isbn")?.optString(0)?.takeIf { it.isNotBlank() },
+                        pageCount = medianPages,
+                        isPaperback = true
+                    )
+                )
+            }
+
+            deduped
+        }.getOrDefault(emptyList())
+    }
 }
+
+data class PaperbackEditionOption(
+    val editionKey: String,
+    val label: String,
+    val publisher: String,
+    val physicalFormat: String,
+    val publishDate: String?,
+    val isbn: String?,
+    val pageCount: Int,
+    val isPaperback: Boolean
+)
