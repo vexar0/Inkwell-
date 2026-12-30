@@ -17,6 +17,7 @@ local.properties
 .env
 debug.keystore
 .android-preview/
+public/assets/aistudio
 
 # Keystores and signing credentials
 *.jks
