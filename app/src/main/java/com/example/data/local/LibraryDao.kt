@@ -82,6 +82,22 @@ interface LibraryDao {
     @Query("UPDATE books SET estimatedWordCount = :wordCount WHERE id = :bookId")
     suspend fun updateEstimatedWordCount(bookId: Long, wordCount: Int)
 
+    @Query(
+        """
+        UPDATE books
+        SET estimatedWordCount = :wordCount,
+            chapterWordCountsCsv = :chapterWordCountsCsv,
+            totalPages = CASE WHEN :totalChapters > 0 THEN :totalChapters ELSE totalPages END
+        WHERE id = :bookId
+        """
+    )
+    suspend fun updateChapterMetrics(
+        bookId: Long,
+        wordCount: Int,
+        chapterWordCountsCsv: String?,
+        totalChapters: Int
+    )
+
     @Query("DELETE FROM books WHERE id = :bookId")
     suspend fun deleteBookById(bookId: Long)
 

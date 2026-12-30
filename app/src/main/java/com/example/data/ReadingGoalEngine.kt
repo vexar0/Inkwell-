@@ -139,7 +139,12 @@ data class GoalStatusSnapshot(
     val status: GoalPaceStatus,
     val primarySummaryText: String,
     val secondaryDetailText: String,
-    val compactReaderPillText: String
+    val compactReaderPillText: String,
+    val companionPageCurrent: Int? = null,
+    val companionPageTarget: Int? = null,
+    val companionPageTodayCompleted: Int? = null,
+    val companionPageTodayTarget: Int? = null,
+    val companionPageLabel: String? = null
 ) {
     val goal: ReadingGoalEntity get() = goalWithMilestones.goal
     val isCompletedToday: Boolean
@@ -224,6 +229,52 @@ object ReadingGoalEngine {
             totalChapters = totalChapters,
             sourceLabel = label
         )
+    }
+
+    fun parseChapterWordCounts(csv: String?): List<Int> {
+        if (csv.isNullOrBlank()) return emptyList()
+        return csv.split(',')
+            .mapNotNull { it.trim().toIntOrNull()?.takeIf { count -> count > 0 } }
+    }
+
+    /**
+     * Maps a 1-based chapter index to its cumulative end page within [totalPages],
+     * weighted by cached per-chapter word counts when available, or proportional chapter count otherwise.
+     */
+    fun estimatePageForChapter(
+        book: BookEntity?,
+        chapter1Based: Int,
+        totalPages: Int,
+        totalChapters: Int
+    ): Int {
+        if (chapter1Based <= 0) return 0
+        val safeTotalPages = totalPages.coerceAtLeast(1)
+        val safeTotalChapters = totalChapters.coerceAtLeast(1)
+        val clampedChapter = chapter1Based.coerceIn(1, safeTotalChapters)
+        val wordCounts = parseChapterWordCounts(book?.chapterWordCountsCsv)
+        if (wordCounts.isNotEmpty()) {
+            val totalWords = wordCounts.sum().coerceAtLeast(1)
+            val cumulativeWords = wordCounts.take(clampedChapter.coerceAtMost(wordCounts.size)).sum()
+            return ((cumulativeWords.toDouble() / totalWords.toDouble()) * safeTotalPages.toDouble())
+                .roundToInt()
+                .coerceIn(1, safeTotalPages)
+        }
+        return ((clampedChapter.toDouble() / safeTotalChapters.toDouble()) * safeTotalPages.toDouble())
+            .roundToInt()
+            .coerceIn(1, safeTotalPages)
+    }
+
+    fun estimatePagesInChapter(
+        book: BookEntity?,
+        chapter1Based: Int,
+        totalPages: Int,
+        totalChapters: Int
+    ): Int {
+        val endPage = estimatePageForChapter(book, chapter1Based, totalPages, totalChapters)
+        val prevPage = if (chapter1Based <= 1) 0 else {
+            estimatePageForChapter(book, chapter1Based - 1, totalPages, totalChapters)
+        }
+        return (endPage - prevPage).coerceAtLeast(1)
     }
 
     fun isScheduledReadingDay(goal: ReadingGoalEntity, epochDay: Long): Boolean {
@@ -351,8 +402,18 @@ object ReadingGoalEngine {
         } else {
             logs
         }
-        val logsByDay = relevantLogs.groupBy { it.dateEpochDay }
-            .mapValues { (_, list) -> list.sumOf { it.pagesReadDelta } }
+        // Only credit reading logged AFTER the goal was created (exclude prior days and pre-creation same-day reading)
+        val logsByDay = relevantLogs
+            .filter { it.dateEpochDay >= goal.startDateEpochDay }
+            .groupBy { it.dateEpochDay }
+            .mapValues { (day, list) ->
+                val rawPages = list.sumOf { it.pagesReadDelta }
+                if (day == goal.startDateEpochDay) {
+                    (rawPages - goal.baselinePagesToday).coerceAtLeast(0)
+                } else {
+                    rawPages.coerceAtLeast(0)
+                }
+            }
 
         val todayLogged = (logsByDay[todayEpochDay] ?: 0).coerceAtLeast(0)
         val isReadingDay = isScheduledReadingDay(goal, todayEpochDay)
@@ -616,9 +677,22 @@ object ReadingGoalEngine {
         }
 
         val currentPos = currentPositionForUnit(bookMetrics, unit)
+        val rawTodayPages = (todayBookLog?.pagesReadDelta ?: 0).coerceAtLeast(0)
+        val rawTodayChapters = (todayBookLog?.chaptersCompletedDelta ?: 0).coerceAtLeast(0)
+        // Only credit reading performed AFTER the goal was created on its creation day
+        val todayLoggedPages = if (todayEpochDay == goal.startDateEpochDay) {
+            (rawTodayPages - goal.baselinePagesToday).coerceAtLeast(0)
+        } else {
+            rawTodayPages
+        }
+        val todayLoggedChapters = if (todayEpochDay == goal.startDateEpochDay) {
+            (rawTodayChapters - goal.baselineChaptersToday).coerceAtLeast(0)
+        } else {
+            rawTodayChapters
+        }
         val todayLogged = when (unit) {
-            GoalTargetUnit.CHAPTERS -> (todayBookLog?.chaptersCompletedDelta ?: 0).coerceAtLeast(0)
-            else -> (todayBookLog?.pagesReadDelta ?: 0).coerceAtLeast(0)
+            GoalTargetUnit.CHAPTERS -> todayLoggedChapters
+            else -> todayLoggedPages
         }
 
         val allCompleted = if (goal.typeEnum == ReadingGoalType.BOOK_MEETING_SCHEDULE && sortedMilestones.isNotEmpty()) {
@@ -719,51 +793,132 @@ object ReadingGoalEngine {
             else -> GoalPaceStatus.ON_TRACK
         }
 
+        // Companion page count metrics whenever an academic goal is tracked in chapters
+        val companionPageCurrent: Int?
+        val companionPageTarget: Int?
+        val companionPageTodayCompleted: Int?
+        val companionPageTodayTarget: Int?
+        val companionPageNextTarget: Int?
+        val companionPageLabel: String?
+
+        if (unit == GoalTargetUnit.CHAPTERS && bookMetrics != null) {
+            val curPg = bookMetrics.currentPage
+            val targetPg = estimatePageForChapter(
+                book = linkedBook,
+                chapter1Based = activeTargetValue,
+                totalPages = bookMetrics.totalPages,
+                totalChapters = bookMetrics.totalChapters
+            )
+            val remPagesNow = (targetPg - curPg).coerceAtLeast(0)
+            val pgAtStartOfToday = (curPg - todayLoggedPages).coerceAtLeast(0)
+            val remPagesAtStartOfToday = (targetPg - pgAtStartOfToday).coerceAtLeast(0)
+            val pgTodayGoal = when {
+                allCompleted || todayTarget <= 0 || remPagesAtStartOfToday <= 0 -> 0
+                else -> ceil(
+                    remPagesAtStartOfToday.toDouble() / remainingSessionsFromToday.coerceAtLeast(1).toDouble()
+                ).toInt().coerceAtLeast(1)
+            }
+            val pgNextGoal = if (remPagesNow <= 0) 0 else {
+                ceil(
+                    remPagesNow.toDouble() / remainingSessionsAfterToday.coerceAtLeast(1).toDouble()
+                ).toInt().coerceAtLeast(1)
+            }
+            companionPageCurrent = curPg
+            companionPageTarget = targetPg
+            companionPageTodayCompleted = todayLoggedPages
+            companionPageTodayTarget = pgTodayGoal
+            companionPageNextTarget = pgNextGoal
+            companionPageLabel = buildString {
+                append("Pages: p. $curPg / $targetPg")
+                if (pgTodayGoal > 0) {
+                    append(" • ~$todayLoggedPages/$pgTodayGoal pg today")
+                } else if (todayLoggedPages > 0) {
+                    append(" • +$todayLoggedPages pg today")
+                }
+                append(" (${bookMetrics.sourceLabel})")
+            }
+        } else {
+            companionPageCurrent = null
+            companionPageTarget = null
+            companionPageTodayCompleted = null
+            companionPageTodayTarget = null
+            companionPageNextTarget = null
+            companionPageLabel = null
+        }
+
         val u = unit.shortPlural
         val dueStr = EpochDayUtil.formatShortDate(effectiveDueDate)
         val checkpointPrefix = activeMilestone?.label?.take(22)?.let { "$it • " } ?: ""
         val sessionSplit = if (sessionsToday > 1 && todayTarget > 0) " ($sessionsToday×$perSession $u)" else ""
+        val pgTodayTag = if (companionPageTodayTarget != null && companionPageTodayTarget > 0) {
+            " (~${companionPageTodayCompleted ?: 0}/$companionPageTodayTarget pg)"
+        } else ""
+        val pgOverallTag = if (companionPageCurrent != null && companionPageTarget != null) {
+            " (p. $companionPageCurrent/$companionPageTarget)"
+        } else ""
+        val pgNextTag = if (companionPageNextTarget != null && companionPageNextTarget > 0) {
+            " (~$companionPageNextTarget pg)"
+        } else ""
 
         val primary = when {
-            allCompleted -> "Completed target ($currentPos/$activeTargetValue $u)"
-            !isReadingDay && todayTarget == 0 -> "${checkpointPrefix}Rest day • Next: $nextSessionTarget $u (Due $dueStr)"
-            todayLogged >= todayTarget && todayTarget > 0 -> "${checkpointPrefix}Today done ($todayLogged/$todayTarget $u) • Due $dueStr"
-            else -> "${checkpointPrefix}$todayLogged/$todayTarget $u today$sessionSplit"
+            allCompleted -> "Completed target ($currentPos/$activeTargetValue $u$pgOverallTag)"
+            !isReadingDay && todayTarget == 0 -> "${checkpointPrefix}Rest day • Next: $nextSessionTarget $u$pgNextTag (Due $dueStr)"
+            todayLogged >= todayTarget && todayTarget > 0 -> "${checkpointPrefix}Today done ($todayLogged/$todayTarget $u$pgTodayTag) • Due $dueStr"
+            else -> "${checkpointPrefix}$todayLogged/$todayTarget $u$pgTodayTag today$sessionSplit"
         }
 
         val secondary = buildString {
             when {
-                allCompleted -> append("All checkpoints reached")
-                daysRemaining < 0 -> append("${-daysRemaining}d overdue • $remainingNow $u remaining")
+                allCompleted -> append(
+                    if (companionPageTarget != null) "All checkpoints reached • p. ${companionPageCurrent ?: companionPageTarget}/$companionPageTarget"
+                    else "All checkpoints reached"
+                )
+                daysRemaining < 0 -> append("${-daysRemaining}d overdue • $remainingNow $u$pgOverallTag remaining")
                 goal.policyEnum == PaceRebalancePolicy.SHIFT_DEADLINE_FORWARD && effectiveDueDate != nominalDueDate -> {
                     val shift = (effectiveDueDate - nominalDueDate).toInt()
                     val dir = if (shift > 0) "+${shift}d shifted" else "${-shift}d earlier"
-                    append("Due $dueStr ($dir) • $currentPos/$activeTargetValue $u")
+                    append("Due $dueStr ($dir) • $currentPos/$activeTargetValue $u$pgOverallTag")
                 }
                 todayTarget > originalBasePace -> {
-                    append("Catch-up +${todayTarget - originalBasePace} $u/day • $currentPos/$activeTargetValue $u by $dueStr")
+                    append("Catch-up +${todayTarget - originalBasePace} $u/day • $currentPos/$activeTargetValue $u$pgOverallTag by $dueStr")
                 }
                 paceDelta > 0 && nextSessionTarget < originalBasePace && remainingNow > 0 -> {
-                    append("Ahead by +$paceDelta $u • Next day lowered to $nextSessionTarget $u")
+                    append("Ahead by +$paceDelta $u$pgOverallTag • Next day lowered to $nextSessionTarget $u$pgNextTag")
                 }
                 else -> {
-                    append("$currentPos/$activeTargetValue $u • Due $dueStr (${daysRemaining}d left)")
+                    append("$currentPos/$activeTargetValue $u$pgOverallTag • Due $dueStr (${daysRemaining}d left)")
                 }
             }
         }
 
         val remainingToday = (todayTarget - todayLogged).coerceAtLeast(0)
+        val remainingPagesToday = if (companionPageTodayTarget != null && companionPageTodayTarget > 0) {
+            (companionPageTodayTarget - (companionPageTodayCompleted ?: 0)).coerceAtLeast(0)
+        } else null
+        val pgPillTag = if (remainingPagesToday != null && remainingPagesToday > 0) " (~$remainingPagesToday pg)" else ""
+
         val compactPill = when {
             allCompleted -> "Goal done ✓"
             activeMilestone != null && remainingToday == 0 -> "${activeMilestone.label.take(12)} today ✓"
-            activeMilestone != null -> "${activeMilestone.label.take(12)}: $remainingToday $u left"
+            activeMilestone != null -> "${activeMilestone.label.take(12)}: $remainingToday $u$pgPillTag left"
             remainingToday == 0 && todayTarget > 0 -> "Today's pace done ✓"
-            todayTarget == 0 -> "$remainingNow $u to $dueStr"
-            else -> "$remainingToday $u left today • $dueStr"
+            todayTarget == 0 -> "$remainingNow $u$pgOverallTag to $dueStr"
+            else -> "$remainingToday $u$pgPillTag left • $dueStr"
         }
 
-        val logsByDay = bookLogs.groupBy { it.dateEpochDay }
-            .mapValues { (_, list) -> list.sumOf { it.pagesReadDelta + it.chaptersCompletedDelta } }
+        val logsByDay = bookLogs
+            .filter { it.dateEpochDay >= goal.startDateEpochDay }
+            .groupBy { it.dateEpochDay }
+            .mapValues { (day, list) ->
+                val rawPages = list.sumOf { it.pagesReadDelta }
+                val rawChaps = list.sumOf { it.chaptersCompletedDelta }
+                if (day == goal.startDateEpochDay) {
+                    (rawPages - goal.baselinePagesToday).coerceAtLeast(0) +
+                        (rawChaps - goal.baselineChaptersToday).coerceAtLeast(0)
+                } else {
+                    (rawPages + rawChaps).coerceAtLeast(0)
+                }
+            }
 
         return GoalStatusSnapshot(
             goalWithMilestones = item,
@@ -790,7 +945,12 @@ object ReadingGoalEngine {
             status = status,
             primarySummaryText = primary,
             secondaryDetailText = secondary,
-            compactReaderPillText = compactPill
+            compactReaderPillText = compactPill,
+            companionPageCurrent = companionPageCurrent,
+            companionPageTarget = companionPageTarget,
+            companionPageTodayCompleted = companionPageTodayCompleted,
+            companionPageTodayTarget = companionPageTodayTarget,
+            companionPageLabel = companionPageLabel
         )
     }
 

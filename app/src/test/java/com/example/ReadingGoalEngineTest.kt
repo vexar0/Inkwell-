@@ -279,4 +279,137 @@ class ReadingGoalEngineTest {
         assertEquals(3, snap.overallCurrent)
         assertEquals(12, snap.overallTarget)
     }
+
+    @Test
+    fun dailyGoal_onlyCreditsReadingDoneAfterGoalCreation() {
+        val today = EpochDayUtil.epochDayOf(2026, 7, 10)
+        // User already read 20 pages earlier today BEFORE creating a 25-page daily goal
+        val goal = ReadingGoalEntity(
+            id = 6L,
+            profileId = 1L,
+            title = "Read 25 pages daily",
+            goalType = ReadingGoalType.DAILY_PAGES_ANY.name,
+            targetUnit = GoalTargetUnit.PAGES.name,
+            targetValue = 25,
+            baselinePagesToday = 20,
+            startDateEpochDay = today,
+            intervalType = ReadingIntervalType.TIMES_PER_DAY.name,
+            intervalCount = 1
+        )
+
+        // Immediately after creation (log still at 20 from earlier today) -> 0 pages credited!
+        val beforeReadingMore = ReadingGoalEngine.evaluateGoal(
+            item = ReadingGoalWithMilestones(goal, emptyList()),
+            allBooks = listOf(sampleEpub()),
+            logs = listOf(
+                ReadingProgressLogEntity(profileId = 1L, bookId = 10L, dateEpochDay = today - 1, pagesReadDelta = 30),
+                ReadingProgressLogEntity(profileId = 1L, bookId = 10L, dateEpochDay = today, pagesReadDelta = 20)
+            ),
+            todayEpochDay = today,
+            epubMode = EpubPageMeasurementMode.PAPERBACK_SYNC,
+            wordsPerPage = 275
+        )
+        assertEquals(0, beforeReadingMore.todayCompleted)
+        assertEquals(25, beforeReadingMore.todayTarget)
+        assertEquals(0, beforeReadingMore.streakDays)
+
+        // After reading 12 more pages post-creation (daily log now 32) -> 12 pages credited!
+        val afterReadingMore = ReadingGoalEngine.evaluateGoal(
+            item = ReadingGoalWithMilestones(goal, emptyList()),
+            allBooks = listOf(sampleEpub()),
+            logs = listOf(
+                ReadingProgressLogEntity(profileId = 1L, bookId = 10L, dateEpochDay = today, pagesReadDelta = 32)
+            ),
+            todayEpochDay = today,
+            epubMode = EpubPageMeasurementMode.PAPERBACK_SYNC,
+            wordsPerPage = 275
+        )
+        assertEquals(12, afterReadingMore.todayCompleted)
+        assertEquals(1, afterReadingMore.streakDays)
+
+        // Next day: baseline no longer subtracted on today + 1
+        val nextDay = ReadingGoalEngine.evaluateGoal(
+            item = ReadingGoalWithMilestones(goal, emptyList()),
+            allBooks = listOf(sampleEpub()),
+            logs = listOf(
+                ReadingProgressLogEntity(profileId = 1L, bookId = 10L, dateEpochDay = today, pagesReadDelta = 45),
+                ReadingProgressLogEntity(profileId = 1L, bookId = 10L, dateEpochDay = today + 1, pagesReadDelta = 18)
+            ),
+            todayEpochDay = today + 1,
+            epubMode = EpubPageMeasurementMode.PAPERBACK_SYNC,
+            wordsPerPage = 275
+        )
+        assertEquals(18, nextDay.todayCompleted)
+        assertEquals(2, nextDay.streakDays)
+    }
+
+    @Test
+    fun chapterAcademicGoal_showsCompanionPageCountsAndRespectsCreationBaseline() {
+        val start = EpochDayUtil.epochDayOf(2026, 8, 1)
+        // 4 chapters with unequal word weights: 10%, 20%, 30%, 40% of a 200-page paperback
+        // Cumulative end pages: Ch1 -> 20, Ch2 -> 60, Ch3 -> 120, Ch4 -> 200
+        val weightedBook = sampleEpub(
+            id = 50L,
+            progress = 0.10f, // at page 20, end of Ch 1
+            chapterIndex = 0,
+            totalChapters = 4,
+            printPages = 200
+        ).copy(
+            lastReadAt = System.currentTimeMillis(),
+            chapterWordCountsCsv = "1000,2000,3000,4000"
+        )
+
+        assertEquals(20, ReadingGoalEngine.estimatePageForChapter(weightedBook, 1, 200, 4))
+        assertEquals(60, ReadingGoalEngine.estimatePageForChapter(weightedBook, 2, 200, 4))
+        assertEquals(120, ReadingGoalEngine.estimatePageForChapter(weightedBook, 3, 200, 4))
+        assertEquals(200, ReadingGoalEngine.estimatePageForChapter(weightedBook, 4, 200, 4))
+
+        // Goal created after already reading 20 pages / 1 chapter earlier today; finish to Ch 3 (p. 120) in 4 days
+        val goal = ReadingGoalEntity(
+            id = 7L,
+            profileId = 1L,
+            bookId = 50L,
+            title = "Seminar Chapters 1-3",
+            goalType = ReadingGoalType.BOOK_TARGET_BY_DATE.name,
+            targetUnit = GoalTargetUnit.CHAPTERS.name,
+            targetValue = 3,
+            startBaselineValue = 1,
+            baselinePagesToday = 20,
+            baselineChaptersToday = 1,
+            startDateEpochDay = start,
+            dueDateEpochDay = start + 3, // 4 scheduled reading days (start .. start+3)
+            intervalType = ReadingIntervalType.TIMES_PER_DAY.name,
+            intervalCount = 1,
+            rebalancePolicy = PaceRebalancePolicy.REBALANCE_REMAINING.name
+        )
+
+        val snap = ReadingGoalEngine.evaluateGoal(
+            item = ReadingGoalWithMilestones(goal, emptyList()),
+            allBooks = listOf(weightedBook),
+            logs = listOf(
+                ReadingProgressLogEntity(
+                    profileId = 1L,
+                    bookId = 50L,
+                    dateEpochDay = start,
+                    pagesReadDelta = 20,
+                    chaptersCompletedDelta = 1
+                )
+            ),
+            todayEpochDay = start,
+            epubMode = EpubPageMeasurementMode.PAPERBACK_SYNC,
+            wordsPerPage = 275
+        )
+
+        // Creation-day baseline excluded -> 0 chapters and 0 pages credited yet today
+        assertEquals(0, snap.todayCompleted)
+        assertEquals(0, snap.companionPageTodayCompleted)
+        // Companion page counts: currently p. 20, target Ch 3 = p. 120, remaining 100 pages / 4 days = 25 pg/day
+        assertEquals(20, snap.companionPageCurrent)
+        assertEquals(120, snap.companionPageTarget)
+        assertEquals(25, snap.companionPageTodayTarget)
+        assertTrue(snap.primarySummaryText.contains("25 pg"))
+        assertTrue(snap.secondaryDetailText.contains("p. 20/120"))
+        assertTrue(snap.compactReaderPillText.contains("25 pg"))
+        assertTrue(snap.companionPageLabel?.contains("p. 20 / 120") == true)
+    }
 }

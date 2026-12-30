@@ -49,6 +49,7 @@ import com.example.data.ReadingGoalEngine
 import com.example.data.local.BookEntity
 import com.example.data.local.BookFormat
 import com.example.data.local.GoalPreferences
+import com.example.data.local.GoalTargetUnit
 import com.example.data.local.ReaderCanvasTheme
 import com.example.data.local.ReaderGoalDisplayStyle
 import com.example.ui.theme.LocalInkwellColors
@@ -349,6 +350,14 @@ fun InReaderGoalBreakdownSheet(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    snap.companionPageLabel?.let { pageBreakdown ->
+                        Text(
+                            text = pageBreakdown,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            color = inkColors.accentRibbon
+                        )
+                    }
                     Text(
                         text = "Overall: $pct% (${snap.overallCurrent}/${snap.overallTarget} ${snap.unit.shortPlural})" +
                             if (snap.sessionsPerDay > 1 && snap.todayTarget > 0) {
@@ -366,6 +375,15 @@ fun InReaderGoalBreakdownSheet(
                             .forEach { m ->
                                 val reached = snap.overallCurrent >= m.targetValue
                                 val isCurrent = snap.activeMilestone?.id == m.id
+                                val pageHint = if (m.unitEnum == GoalTargetUnit.CHAPTERS) {
+                                    val mappedPage = ReadingGoalEngine.estimatePageForChapter(
+                                        book = book,
+                                        chapter1Based = m.targetValue,
+                                        totalPages = metrics.totalPages,
+                                        totalChapters = metrics.totalChapters
+                                    )
+                                    " (~p. $mappedPage)"
+                                } else ""
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -383,7 +401,7 @@ fun InReaderGoalBreakdownSheet(
                                         )
                                         Spacer(Modifier.width(6.dp))
                                         Text(
-                                            text = "${m.label} → ${m.unitEnum.shortSingular} ${m.targetValue}",
+                                            text = "${m.label} → ${m.unitEnum.shortSingular} ${m.targetValue}$pageHint",
                                             style = MaterialTheme.typography.bodySmall,
                                             fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
                                             maxLines = 1,

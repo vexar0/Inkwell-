@@ -77,6 +77,23 @@ class LibraryRepository(
         }
     }
 
+    suspend fun updateChapterMetrics(
+        bookId: Long,
+        wordCount: Int,
+        chapterWordCounts: List<Int>
+    ) {
+        val totalWords = wordCount.coerceAtLeast(chapterWordCounts.sum())
+        if (totalWords > 0 || chapterWordCounts.isNotEmpty()) {
+            val csv = chapterWordCounts.takeIf { it.isNotEmpty() }?.joinToString(",")
+            dao.updateChapterMetrics(
+                bookId = bookId,
+                wordCount = totalWords,
+                chapterWordCountsCsv = csv,
+                totalChapters = chapterWordCounts.size
+            )
+        }
+    }
+
     suspend fun addBookmark(
         bookId: Long,
         chapterIndex: Int,

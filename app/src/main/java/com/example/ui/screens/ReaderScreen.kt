@@ -202,13 +202,17 @@ fun ReaderScreen(
         } ?: emptyList()
     }
 
-    // Persist exact parsed EPUB word count so ReadingGoalEngine can calculate stable standardized pages
+    // Persist exact parsed EPUB word counts & per-chapter weights so ReadingGoalEngine maps chapters to accurate pages
     LaunchedEffect(chapterWordCounts, book?.id) {
         val currentBook = book ?: return@LaunchedEffect
         if (!isPdf && chapterWordCounts.isNotEmpty()) {
             val totalWords = chapterWordCounts.sum()
-            if (totalWords > 0 && currentBook.estimatedWordCount != totalWords) {
-                libraryRepository.updateEstimatedWordCount(currentBook.id, totalWords)
+            if (totalWords > 0 && (currentBook.estimatedWordCount != totalWords || currentBook.chapterWordCountsCsv.isNullOrBlank())) {
+                libraryRepository.updateChapterMetrics(
+                    bookId = currentBook.id,
+                    wordCount = totalWords,
+                    chapterWordCounts = chapterWordCounts
+                )
             }
         }
     }

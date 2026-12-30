@@ -48,7 +48,8 @@ data class BookEntity(
     val printPageCount: Int? = null,
     val printEditionLabel: String? = null,
     val printEditionIsbn: String? = null,
-    val estimatedWordCount: Int = 0
+    val estimatedWordCount: Int = 0,
+    val chapterWordCountsCsv: String? = null
 )
 
 @Entity(

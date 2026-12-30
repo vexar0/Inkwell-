@@ -12,18 +12,24 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -40,6 +46,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -55,6 +62,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.BookTocChapterOption
 import com.example.data.EpochDayUtil
 import com.example.data.GoalStatusSnapshot
 import com.example.data.MilestoneDraft
@@ -64,6 +72,7 @@ import com.example.data.local.PaceRebalancePolicy
 import com.example.data.local.ReadingGoalType
 import com.example.data.local.ReadingIntervalType
 import com.example.ui.theme.LocalInkwellColors
+import com.example.ui.viewmodel.BookTocState
 import com.example.ui.viewmodel.PaperbackSyncState
 
 private data class EditableMilestoneRow(
@@ -73,6 +82,11 @@ private data class EditableMilestoneRow(
     val dueDateEpochDay: Long
 )
 
+private sealed interface TocPickerRequest {
+    data object SingleTarget : TocPickerRequest
+    data class MilestoneRow(val index: Int) : TocPickerRequest
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GoalEditorSheet(
@@ -80,6 +94,8 @@ fun GoalEditorSheet(
     existing: GoalStatusSnapshot? = null,
     preselectedBook: BookEntity? = null,
     preselectedType: ReadingGoalType? = null,
+    tocState: BookTocState = BookTocState(),
+    onLoadBookToc: (BookEntity) -> Unit = {},
     onOpenPaperbackSync: (BookEntity) -> Unit,
     onSave: (
         existingGoalId: Long,
@@ -105,30 +121,46 @@ fun GoalEditorSheet(
     val today = remember { EpochDayUtil.todayEpochDay() }
 
     val initialGoal = existing?.goal
+    // Global goal creation hides all book-specific & chapter options; book-specific creation comes from book menu or editing an existing book goal
+    val isBookScopedMode = preselectedBook != null || initialGoal?.typeEnum?.requiresBook == true
+
     var goalType by remember {
-        mutableStateOf(
-            initialGoal?.typeEnum
-                ?: preselectedType
-                ?: if (preselectedBook != null) ReadingGoalType.BOOK_MEETING_SCHEDULE else ReadingGoalType.DAILY_PAGES_ANY
-        )
+        val defaultType = if (isBookScopedMode) {
+            initialGoal?.typeEnum?.takeIf { it.requiresBook }
+                ?: preselectedType?.takeIf { it.requiresBook }
+                ?: ReadingGoalType.BOOK_MEETING_SCHEDULE
+        } else {
+            initialGoal?.typeEnum?.takeIf { !it.requiresBook }
+                ?: preselectedType?.takeIf { !it.requiresBook }
+                ?: ReadingGoalType.DAILY_PAGES_ANY
+        }
+        mutableStateOf(defaultType)
     }
     var selectedBookId by remember {
-        mutableStateOf<Long?>(initialGoal?.bookId ?: preselectedBook?.id ?: books.firstOrNull()?.id)
+        mutableStateOf<Long?>(
+            if (isBookScopedMode) initialGoal?.bookId ?: preselectedBook?.id else null
+        )
     }
+    val selectedBook = remember(books, selectedBookId, preselectedBook, existing) {
+        books.firstOrNull { it.id == selectedBookId } ?: preselectedBook ?: existing?.linkedBook
+    }
+    val isPdfBook = selectedBook?.format?.equals("pdf", ignoreCase = true) == true
+
     var titleText by remember { mutableStateOf(initialGoal?.title ?: "") }
     var targetUnit by remember {
-        mutableStateOf(
-            initialGoal?.unitEnum ?: when (goalType) {
-                ReadingGoalType.ANNUAL_BOOKS -> GoalTargetUnit.BOOKS
-                else -> GoalTargetUnit.PAGES
-            }
-        )
+        val initialUnit = initialGoal?.unitEnum ?: when (goalType) {
+            ReadingGoalType.ANNUAL_BOOKS -> GoalTargetUnit.BOOKS
+            ReadingGoalType.BOOK_TARGET_BY_DATE -> if (isPdfBook) GoalTargetUnit.PAGES else GoalTargetUnit.CHAPTERS
+            else -> GoalTargetUnit.PAGES
+        }
+        mutableStateOf(if (isPdfBook && initialUnit == GoalTargetUnit.CHAPTERS) GoalTargetUnit.PAGES else initialUnit)
     }
     var targetValueText by remember {
         mutableStateOf(
             (initialGoal?.targetValue ?: when (goalType) {
                 ReadingGoalType.ANNUAL_BOOKS -> 12
                 ReadingGoalType.DAILY_PAGES_ANY, ReadingGoalType.DAILY_PAGES_BOOK -> 25
+                ReadingGoalType.BOOK_TARGET_BY_DATE -> if (targetUnit == GoalTargetUnit.CHAPTERS) 1 else 100
                 else -> 120
             }).toString()
         )
@@ -153,20 +185,55 @@ fun GoalEditorSheet(
                     add(
                         EditableMilestoneRow(
                             label = m.label,
-                            targetUnit = m.unitEnum,
+                            targetUnit = if (isPdfBook && m.unitEnum == GoalTargetUnit.CHAPTERS) GoalTargetUnit.PAGES else m.unitEnum,
                             targetValueText = m.targetValue.toString(),
                             dueDateEpochDay = m.dueDateEpochDay
                         )
                     )
                 }
             } else {
-                add(EditableMilestoneRow("Meeting 1", GoalTargetUnit.CHAPTERS, "3", today + 7L))
-                add(EditableMilestoneRow("Meeting 2", GoalTargetUnit.CHAPTERS, "6", today + 14L))
+                val defaultUnit = if (isPdfBook) GoalTargetUnit.PAGES else GoalTargetUnit.CHAPTERS
+                add(EditableMilestoneRow("Meeting 1", defaultUnit, if (isPdfBook) "50" else "1", today + 7L))
+                add(EditableMilestoneRow("Meeting 2", defaultUnit, if (isPdfBook) "100" else "2", today + 14L))
             }
         }
     }
 
     var validationError by remember { mutableStateOf<String?>(null) }
+    var activeTocPicker by remember { mutableStateOf<TocPickerRequest?>(null) }
+    var didAutoSeedTocDefaults by remember { mutableStateOf(existing != null) }
+
+    // Load actual Table of Contents whenever editing/creating a non-PDF book goal
+    LaunchedEffect(selectedBook?.id, isBookScopedMode, isPdfBook) {
+        if (isBookScopedMode && selectedBook != null && !isPdfBook) {
+            onLoadBookToc(selectedBook)
+        }
+    }
+
+    val tocChapters = remember(tocState, selectedBook?.id) {
+        if (selectedBook != null && tocState.bookId == selectedBook.id) tocState.chapters else emptyList()
+    }
+    val isTocLoading = isBookScopedMode && selectedBook != null && !isPdfBook &&
+        tocState.bookId == selectedBook.id && tocState.isLoading
+
+    // Once real TOC chapters load for a new book goal, seed sensible in-bounds defaults
+    LaunchedEffect(tocChapters.size) {
+        if (!didAutoSeedTocDefaults && tocChapters.isNotEmpty()) {
+            didAutoSeedTocDefaults = true
+            val total = tocChapters.size
+            val firstTarget = (total / 3).coerceIn(1, total)
+            val secondTarget = ((total * 2) / 3).coerceIn(minOf(total, firstTarget + 1), total)
+            if (milestones.size >= 1 && milestones[0].targetUnit == GoalTargetUnit.CHAPTERS) {
+                milestones[0] = milestones[0].copy(targetValueText = firstTarget.toString())
+            }
+            if (milestones.size >= 2 && milestones[1].targetUnit == GoalTargetUnit.CHAPTERS) {
+                milestones[1] = milestones[1].copy(targetValueText = secondTarget.toString())
+            }
+            if (goalType == ReadingGoalType.BOOK_TARGET_BY_DATE && targetUnit == GoalTargetUnit.CHAPTERS) {
+                targetValueText = firstTarget.toString()
+            }
+        }
+    }
 
     fun openDatePicker(initialEpochDay: Long, onPicked: (Long) -> Unit) {
         val (y, m, d) = EpochDayUtil.toCalendarParts(initialEpochDay)
@@ -180,8 +247,6 @@ fun GoalEditorSheet(
             d
         ).show()
     }
-
-    val selectedBook = books.firstOrNull { it.id == selectedBookId }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -197,117 +262,104 @@ fun GoalEditorSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = if (existing != null) "Edit Reading Goal" else "New Reading Goal",
+                text = when {
+                    existing != null -> "Edit Reading Goal"
+                    isBookScopedMode -> "Book Reading Goal"
+                    else -> "New Reading Goal"
+                },
                 style = MaterialTheme.typography.headlineSmall
             )
 
-            // 1. Goal Category & Type Selector
-            Text("GENERAL HABITS", style = MaterialTheme.typography.labelSmall, color = inkColors.accentRibbon)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                listOf(
-                    ReadingGoalType.DAILY_PAGES_ANY,
-                    ReadingGoalType.DAILY_PAGES_BOOK,
-                    ReadingGoalType.ANNUAL_BOOKS
-                ).forEach { type ->
-                    FilterChip(
-                        selected = goalType == type,
-                        onClick = {
-                            goalType = type
-                            targetUnit = if (type == ReadingGoalType.ANNUAL_BOOKS) GoalTargetUnit.BOOKS else GoalTargetUnit.PAGES
-                            if (initialGoal == null) {
-                                targetValueText = if (type == ReadingGoalType.ANNUAL_BOOKS) "12" else "25"
-                            }
-                        },
-                        label = { Text(type.label) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MaterialTheme.colorScheme.primary,
-                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary
-                        ),
-                        modifier = Modifier.testTag("goal_type_${type.name.lowercase()}")
-                    )
+            // 1. Goal Category & Type Selector (strictly scoped: Global vs. Book-Specific)
+            if (!isBookScopedMode) {
+                Text("GENERAL READING GOALS", style = MaterialTheme.typography.labelSmall, color = inkColors.accentRibbon)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(
+                        ReadingGoalType.DAILY_PAGES_ANY,
+                        ReadingGoalType.ANNUAL_BOOKS
+                    ).forEach { type ->
+                        FilterChip(
+                            selected = goalType == type,
+                            onClick = {
+                                goalType = type
+                                targetUnit = if (type == ReadingGoalType.ANNUAL_BOOKS) GoalTargetUnit.BOOKS else GoalTargetUnit.PAGES
+                                if (initialGoal == null) {
+                                    targetValueText = if (type == ReadingGoalType.ANNUAL_BOOKS) "12" else "25"
+                                }
+                            },
+                            label = { Text(type.label) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                            ),
+                            modifier = Modifier.testTag("goal_type_${type.name.lowercase()}")
+                        )
+                    }
                 }
-            }
-
-            Text("ACADEMIC & ASSIGNED READING", style = MaterialTheme.typography.labelSmall, color = inkColors.accentRibbon)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                listOf(
-                    ReadingGoalType.BOOK_TARGET_BY_DATE,
-                    ReadingGoalType.BOOK_MEETING_SCHEDULE,
-                    ReadingGoalType.FINISH_BOOK_BY_DATE
-                ).forEach { type ->
-                    FilterChip(
-                        selected = goalType == type,
-                        onClick = {
-                            goalType = type
-                            if (targetUnit == GoalTargetUnit.BOOKS) targetUnit = GoalTargetUnit.PAGES
-                        },
-                        label = { Text(type.label) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MaterialTheme.colorScheme.primary,
-                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary
-                        ),
-                        modifier = Modifier.testTag("goal_type_${type.name.lowercase()}")
-                    )
-                }
-            }
-
-            // 2. Book Picker (for book-specific / academic goals)
-            if (goalType.requiresBook) {
-                Text("SELECT BOOK", style = MaterialTheme.typography.labelSmall, color = inkColors.accentRibbon)
-                if (books.isEmpty()) {
-                    Text(
-                        text = "Import or download a book into your Library first to attach a per-book schedule.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = inkColors.accentRibbon
-                    )
-                } else {
-                    Row(
+                Text(
+                    text = "For chapter targets or per-book academic schedules, open the ⋮ menu on a specific book in your Library.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                // Locked book summary banner + Paperback sync shortcut
+                selectedBook?.let { book ->
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            .border(1.dp, inkColors.borderStrong, RoundedCornerShape(4.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(4.dp))
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        books.forEach { b ->
-                            FilterChip(
-                                selected = selectedBookId == b.id,
-                                onClick = { selectedBookId = b.id },
-                                label = {
-                                    Text(
-                                        text = b.title.take(26),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                        Text(
+                            text = "SELECTED BOOK",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = inkColors.accentRibbon,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = book.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = buildString {
+                                append(book.author)
+                                if (book.printPageCount != null) {
+                                    append(" • Synced ${book.printPageCount} pp.")
+                                } else if (tocChapters.isNotEmpty()) {
+                                    append(" • ${tocChapters.size} TOC chapters")
                                 }
-                            )
-                        }
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
 
-                    // Paperback edition sync shortcut for EPUB books
-                    if (selectedBook != null && !selectedBook.format.equals("pdf", true)) {
+                    if (!isPdfBook) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .border(1.dp, inkColors.borderSubtle, RoundedCornerShape(4.dp))
-                                .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(4.dp))
-                                .clickable { onOpenPaperbackSync(selectedBook) }
+                                .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(4.dp))
+                                .clickable { onOpenPaperbackSync(book) }
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = if (selectedBook.printPageCount != null) {
-                                        "Synced Paperback: ${selectedBook.printPageCount} pp."
+                                    text = if (book.printPageCount != null) {
+                                        "Synced Paperback: ${book.printPageCount} pp."
                                     } else {
                                         "EPUB Paperback Edition Sync"
                                     },
@@ -315,7 +367,7 @@ fun GoalEditorSheet(
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
-                                    text = selectedBook.printEditionLabel
+                                    text = book.printEditionLabel
                                         ?: "Match your class paperback's page numbers via Open Library or custom count",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -325,6 +377,40 @@ fun GoalEditorSheet(
                             }
                             Icon(Icons.Default.Sync, contentDescription = "Sync paperback", tint = inkColors.accentRibbon)
                         }
+                    }
+                }
+
+                Text("BOOK & ACADEMIC GOAL TYPE", style = MaterialTheme.typography.labelSmall, color = inkColors.accentRibbon)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(
+                        ReadingGoalType.BOOK_MEETING_SCHEDULE,
+                        ReadingGoalType.BOOK_TARGET_BY_DATE,
+                        ReadingGoalType.FINISH_BOOK_BY_DATE,
+                        ReadingGoalType.DAILY_PAGES_BOOK
+                    ).forEach { type ->
+                        FilterChip(
+                            selected = goalType == type,
+                            onClick = {
+                                goalType = type
+                                if (type == ReadingGoalType.DAILY_PAGES_BOOK) {
+                                    targetUnit = GoalTargetUnit.PAGES
+                                    if (initialGoal == null) targetValueText = "25"
+                                } else if (targetUnit == GoalTargetUnit.BOOKS) {
+                                    targetUnit = if (isPdfBook) GoalTargetUnit.PAGES else GoalTargetUnit.CHAPTERS
+                                }
+                            },
+                            label = { Text(type.label) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                            ),
+                            modifier = Modifier.testTag("goal_type_${type.name.lowercase()}")
+                        )
                     }
                 }
             }
@@ -354,13 +440,20 @@ fun GoalEditorSheet(
                                 val nextNum = milestones.size + 1
                                 val lastDue = milestones.lastOrNull()?.dueDateEpochDay ?: today
                                 val lastVal = milestones.lastOrNull()?.targetValueText?.toIntOrNull() ?: 0
-                                val lastUnit = milestones.lastOrNull()?.targetUnit ?: GoalTargetUnit.CHAPTERS
-                                val bump = if (lastUnit == GoalTargetUnit.CHAPTERS) 3 else 40
+                                val lastUnit = if (isPdfBook) GoalTargetUnit.PAGES else {
+                                    milestones.lastOrNull()?.targetUnit ?: GoalTargetUnit.CHAPTERS
+                                }
+                                val nextVal = if (lastUnit == GoalTargetUnit.CHAPTERS) {
+                                    val maxCh = tocChapters.size.takeIf { it > 0 } ?: Int.MAX_VALUE
+                                    (lastVal + 2).coerceAtMost(maxCh).coerceAtLeast(1)
+                                } else {
+                                    lastVal + 40
+                                }
                                 milestones.add(
                                     EditableMilestoneRow(
                                         label = "Meeting $nextNum",
                                         targetUnit = lastUnit,
-                                        targetValueText = (lastVal + bump).toString(),
+                                        targetValueText = nextVal.toString(),
                                         dueDateEpochDay = lastDue + 7L
                                     )
                                 )
@@ -413,20 +506,44 @@ fun GoalEditorSheet(
                                     onClick = { milestones[idx] = row.copy(targetUnit = GoalTargetUnit.PAGES) },
                                     label = { Text("Page") }
                                 )
-                                FilterChip(
-                                    selected = row.targetUnit == GoalTargetUnit.CHAPTERS,
-                                    onClick = { milestones[idx] = row.copy(targetUnit = GoalTargetUnit.CHAPTERS) },
-                                    label = { Text("Chapter") }
+                                if (!isPdfBook) {
+                                    FilterChip(
+                                        selected = row.targetUnit == GoalTargetUnit.CHAPTERS,
+                                        onClick = {
+                                            val clamped = (row.targetValueText.toIntOrNull() ?: 1)
+                                                .coerceIn(1, tocChapters.size.coerceAtLeast(1))
+                                            milestones[idx] = row.copy(
+                                                targetUnit = GoalTargetUnit.CHAPTERS,
+                                                targetValueText = clamped.toString()
+                                            )
+                                        },
+                                        label = { Text("Chapter (TOC)") }
+                                    )
+                                }
+                            }
+
+                            if (row.targetUnit == GoalTargetUnit.CHAPTERS && !isPdfBook) {
+                                TocChapterPickerField(
+                                    selectedChapterNum = row.targetValueText.toIntOrNull() ?: 1,
+                                    tocChapters = tocChapters,
+                                    isLoading = isTocLoading,
+                                    onOpenPicker = { activeTocPicker = TocPickerRequest.MilestoneRow(idx) },
+                                    onManualChapterChange = { digits ->
+                                        milestones[idx] = row.copy(targetValueText = digits)
+                                    },
+                                    modifier = Modifier.testTag("milestone_toc_picker_$idx")
                                 )
+                            } else {
                                 OutlinedTextField(
                                     value = row.targetValueText,
                                     onValueChange = { milestones[idx] = row.copy(targetValueText = it.filter(Char::isDigit)) },
-                                    label = { Text("Finish to #") },
+                                    label = { Text("Finish to Page #") },
                                     singleLine = true,
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier.fillMaxWidth()
                                 )
                             }
+
                             OutlinedButton(
                                 onClick = {
                                     openDatePicker(row.dueDateEpochDay) { picked ->
@@ -450,27 +567,48 @@ fun GoalEditorSheet(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(
                             selected = targetUnit == GoalTargetUnit.PAGES,
-                            onClick = { targetUnit = GoalTargetUnit.PAGES },
+                            onClick = {
+                                targetUnit = GoalTargetUnit.PAGES
+                                if (initialGoal == null && (targetValueText.toIntOrNull() ?: 0) <= 20) {
+                                    targetValueText = "100"
+                                }
+                            },
                             label = { Text("Finish to Page #") }
                         )
-                        FilterChip(
-                            selected = targetUnit == GoalTargetUnit.CHAPTERS,
-                            onClick = { targetUnit = GoalTargetUnit.CHAPTERS },
-                            label = { Text("Finish to Chapter #") }
+                        if (!isPdfBook) {
+                            FilterChip(
+                                selected = targetUnit == GoalTargetUnit.CHAPTERS,
+                                onClick = {
+                                    targetUnit = GoalTargetUnit.CHAPTERS
+                                    val clamped = (targetValueText.toIntOrNull() ?: 1)
+                                        .coerceIn(1, tocChapters.size.coerceAtLeast(1))
+                                    targetValueText = clamped.toString()
+                                },
+                                label = { Text("Finish to Chapter (TOC)") }
+                            )
+                        }
+                    }
+                    if (targetUnit == GoalTargetUnit.CHAPTERS && !isPdfBook) {
+                        TocChapterPickerField(
+                            selectedChapterNum = targetValueText.toIntOrNull() ?: 1,
+                            tocChapters = tocChapters,
+                            isLoading = isTocLoading,
+                            onOpenPicker = { activeTocPicker = TocPickerRequest.SingleTarget },
+                            onManualChapterChange = { digits -> targetValueText = digits },
+                            modifier = Modifier.testTag("goal_toc_chapter_picker")
+                        )
+                    } else {
+                        OutlinedTextField(
+                            value = targetValueText,
+                            onValueChange = { targetValueText = it.filter(Char::isDigit) },
+                            label = { Text("Target Page Number") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("goal_target_value_input")
                         )
                     }
-                    OutlinedTextField(
-                        value = targetValueText,
-                        onValueChange = { targetValueText = it.filter(Char::isDigit) },
-                        label = {
-                            Text(if (targetUnit == GoalTargetUnit.CHAPTERS) "Target Chapter Number" else "Target Page Number")
-                        },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("goal_target_value_input")
-                    )
                     DueDateRow(
                         dueDateEpochDay = dueDateEpochDay,
                         onPickDate = { openDatePicker(dueDateEpochDay) { dueDateEpochDay = it } },
@@ -485,11 +623,13 @@ fun GoalEditorSheet(
                             onClick = { targetUnit = GoalTargetUnit.PAGES },
                             label = { Text("Pace in Pages") }
                         )
-                        FilterChip(
-                            selected = targetUnit == GoalTargetUnit.CHAPTERS,
-                            onClick = { targetUnit = GoalTargetUnit.CHAPTERS },
-                            label = { Text("Pace in Chapters") }
-                        )
+                        if (!isPdfBook) {
+                            FilterChip(
+                                selected = targetUnit == GoalTargetUnit.CHAPTERS,
+                                onClick = { targetUnit = GoalTargetUnit.CHAPTERS },
+                                label = { Text("Pace in Chapters + Pages") }
+                            )
+                        }
                     }
                     DueDateRow(
                         dueDateEpochDay = dueDateEpochDay,
@@ -729,6 +869,223 @@ fun GoalEditorSheet(
             Spacer(Modifier.height(20.dp))
         }
     }
+
+    // Real Book Table of Contents Chapter Selection Dialog
+    activeTocPicker?.let { request ->
+        val currentSelection = when (request) {
+            TocPickerRequest.SingleTarget -> targetValueText.toIntOrNull() ?: 1
+            is TocPickerRequest.MilestoneRow -> milestones.getOrNull(request.index)?.targetValueText?.toIntOrNull() ?: 1
+        }
+        TocChapterPickerDialog(
+            bookTitle = selectedBook?.title ?: "Book Table of Contents",
+            chapters = tocChapters,
+            selectedChapterNum = currentSelection,
+            onSelectChapter = { chosen ->
+                when (request) {
+                    TocPickerRequest.SingleTarget -> {
+                        targetValueText = chosen.chapterNumber1Based.toString()
+                    }
+                    is TocPickerRequest.MilestoneRow -> {
+                        val currentRow = milestones.getOrNull(request.index)
+                        if (currentRow != null) {
+                            milestones[request.index] = currentRow.copy(
+                                targetValueText = chosen.chapterNumber1Based.toString()
+                            )
+                        }
+                    }
+                }
+                activeTocPicker = null
+            },
+            onDismiss = { activeTocPicker = null }
+        )
+    }
+}
+
+@Composable
+private fun TocChapterPickerField(
+    selectedChapterNum: Int,
+    tocChapters: List<BookTocChapterOption>,
+    isLoading: Boolean,
+    onOpenPicker: () -> Unit,
+    onManualChapterChange: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val inkColors = LocalInkwellColors.current
+    if (isLoading) {
+        Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .heightIn(min = 52.dp)
+                .border(1.dp, inkColors.borderSubtle, RoundedCornerShape(4.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(4.dp))
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+            Text(
+                text = "Reading book Table of Contents...",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        return
+    }
+
+    if (tocChapters.isEmpty()) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            OutlinedTextField(
+                value = selectedChapterNum.toString(),
+                onValueChange = { onManualChapterChange(it.filter(Char::isDigit)) },
+                label = { Text("Target Chapter Number") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = modifier.fillMaxWidth()
+            )
+            Text(
+                text = "Table of Contents unavailable for this file — enter chapter number manually.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        return
+    }
+
+    val matched = tocChapters.firstOrNull { it.chapterNumber1Based == selectedChapterNum }
+        ?: tocChapters.first()
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .border(1.dp, inkColors.borderStrong, RoundedCornerShape(4.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(4.dp))
+            .clickable(onClick = onOpenPicker)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = "FINISH TO CHAPTER (FROM TABLE OF CONTENTS)",
+                style = MaterialTheme.typography.labelSmall,
+                color = inkColors.accentRibbon,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = "Ch ${matched.chapterNumber1Based}: ${matched.title}",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "Ends at ~p. ${matched.cumulativeEndPage} (${matched.estimatedPages} pp. in chapter) • Tap to choose",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.FormatListBulleted,
+            contentDescription = "Select chapter from Table of Contents",
+            tint = inkColors.accentRibbon
+        )
+    }
+}
+
+@Composable
+private fun TocChapterPickerDialog(
+    bookTitle: String,
+    chapters: List<BookTocChapterOption>,
+    selectedChapterNum: Int,
+    onSelectChapter: (BookTocChapterOption) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val inkColors = LocalInkwellColors.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "TABLE OF CONTENTS",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = inkColors.accentRibbon,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = bookTitle,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        },
+        text = {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp)
+                    .testTag("toc_chapter_picker_list"),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                items(chapters, key = { it.chapterNumber1Based }) { ch ->
+                    val isSelected = ch.chapterNumber1Based == selectedChapterNum
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp)
+                            .border(
+                                width = if (isSelected) 1.5.dp else 1.dp,
+                                color = if (isSelected) inkColors.borderStrong else inkColors.borderSubtle,
+                                shape = RoundedCornerShape(4.dp)
+                            )
+                            .background(
+                                if (isSelected) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface,
+                                RoundedCornerShape(4.dp)
+                            )
+                            .clickable { onSelectChapter(ch) }
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .testTag("toc_chapter_option_${ch.chapterNumber1Based}"),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Ch ${ch.chapterNumber1Based}: ${ch.title}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "~${ch.estimatedPages} pp. • Ends at p. ${ch.cumulativeEndPage}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (isSelected) {
+                            Spacer(Modifier.width(8.dp))
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = "Selected chapter",
+                                tint = inkColors.accentRibbon,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close")
+            }
+        }
+    )
 }
 
 @Composable

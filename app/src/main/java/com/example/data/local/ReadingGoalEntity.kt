@@ -89,6 +89,8 @@ data class ReadingGoalEntity(
     val targetUnit: String = GoalTargetUnit.PAGES.name,
     val targetValue: Int = 25,
     val startBaselineValue: Int = 0,
+    val baselinePagesToday: Int = 0,
+    val baselineChaptersToday: Int = 0,
     val startDateEpochDay: Long = 0L,
     val dueDateEpochDay: Long? = null,
     val intervalType: String = ReadingIntervalType.TIMES_PER_DAY.name,

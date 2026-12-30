@@ -68,6 +68,8 @@ import com.example.data.GoalPaceStatus
 import com.example.data.GoalStatusSnapshot
 import com.example.data.ReadingGoalEngine
 import com.example.data.local.BookEntity
+import com.example.data.local.GoalPreferences
+import com.example.data.local.GoalTargetUnit
 import com.example.data.local.ReadingGoalType
 import com.example.ui.components.EInkCard
 import com.example.ui.theme.LocalInkwellColors
@@ -135,7 +137,7 @@ fun LibraryReadingGoalsSummaryCard(
                     )
                 }
                 Text(
-                    text = "Track daily pages, annual books, or multi-meeting academic reading schedules with auto-rebalancing pace.",
+                    text = "Track daily pages or annual books here. For per-book chapter goals & academic schedules, tap ⋮ on any book below.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -156,14 +158,14 @@ fun LibraryReadingGoalsSummaryCard(
                         Text("+ Daily Pages", style = MaterialTheme.typography.labelMedium)
                     }
                     OutlinedButton(
-                        onClick = { onQuickCreateGoal(ReadingGoalType.BOOK_MEETING_SCHEDULE) },
+                        onClick = { onQuickCreateGoal(ReadingGoalType.ANNUAL_BOOKS) },
                         shape = MaterialTheme.shapes.small,
                         border = BorderStroke(1.dp, inkColors.borderStrong),
                         modifier = Modifier
                             .height(48.dp)
-                            .testTag("quick_goal_academic_btn")
+                            .testTag("quick_goal_annual_btn")
                     ) {
-                        Text("+ Academic Syllabus", style = MaterialTheme.typography.labelMedium)
+                        Text("+ Annual Books", style = MaterialTheme.typography.labelMedium)
                     }
                 }
             }
@@ -460,7 +462,7 @@ fun GoalsManagerScreen(
                         ) {
                             Text("No reading goals in this view yet", style = MaterialTheme.typography.titleLarge)
                             Text(
-                                "Create a daily habit, an annual challenge, or an academic per-book schedule with multiple meeting checkpoints. Inkwell automatically shifts targets when you miss a day or read ahead.",
+                                "Create a daily habit or annual books challenge here. To create chapter targets or per-book academic schedules, open the ⋮ menu on a book in your Library.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -473,16 +475,6 @@ fun GoalsManagerScreen(
                                     .height(48.dp)
                             ) {
                                 Text("Add Daily Pages Goal")
-                            }
-                            OutlinedButton(
-                                onClick = { onCreateGoal(null, ReadingGoalType.BOOK_MEETING_SCHEDULE) },
-                                shape = MaterialTheme.shapes.small,
-                                border = BorderStroke(1.dp, inkColors.borderStrong),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(48.dp)
-                            ) {
-                                Text("Add Multi-Meeting Academic Schedule")
                             }
                             OutlinedButton(
                                 onClick = { onCreateGoal(null, ReadingGoalType.ANNUAL_BOOKS) },
@@ -539,6 +531,7 @@ fun GoalsManagerScreen(
                 items(visibleSnapshots, key = { it.goal.id }) { snapshot ->
                     GoalDetailCard(
                         snapshot = snapshot,
+                        goalPrefs = state.goalPreferences,
                         onEdit = { onEditGoal(snapshot) },
                         onDelete = { onDeleteGoal(snapshot.goal.id) },
                         onAdjustAnnualBooks = { delta -> onAdjustAnnualBooks(snapshot.goal.id, delta) },
@@ -555,6 +548,7 @@ fun GoalsManagerScreen(
 @Composable
 private fun GoalDetailCard(
     snapshot: GoalStatusSnapshot,
+    goalPrefs: GoalPreferences,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
     onAdjustAnnualBooks: (Int) -> Unit,
@@ -683,8 +677,24 @@ private fun GoalDetailCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
+            snapshot.companionPageLabel?.let { pageBreakdown ->
+                Text(
+                    text = pageBreakdown,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Medium,
+                    color = inkColors.accentRibbon
+                )
+            }
+
             // Multi-meeting academic syllabus breakdown
             if (goal.typeEnum == ReadingGoalType.BOOK_MEETING_SCHEDULE && snapshot.goalWithMilestones.sortedMilestones.isNotEmpty()) {
+                val bookMetrics = linkedBook?.let {
+                    ReadingGoalEngine.resolveBookMetrics(
+                        book = it,
+                        epubMode = goalPrefs.epubPageMode,
+                        wordsPerPage = goalPrefs.wordsPerPage
+                    )
+                }
                 HorizontalDivider(color = inkColors.borderSubtle)
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
@@ -696,6 +706,15 @@ private fun GoalDetailCard(
                         val isActive = snapshot.activeMilestone?.id == m.id
                         val isDone = snapshot.overallCurrent >= m.targetValue && snapshot.activeMilestone?.id != m.id &&
                             (snapshot.activeMilestone == null || m.dueDateEpochDay <= snapshot.activeMilestone.dueDateEpochDay)
+                        val pageHint = if (m.unitEnum == GoalTargetUnit.CHAPTERS && bookMetrics != null) {
+                            val mappedPage = ReadingGoalEngine.estimatePageForChapter(
+                                book = linkedBook,
+                                chapter1Based = m.targetValue,
+                                totalPages = bookMetrics.totalPages,
+                                totalChapters = bookMetrics.totalChapters
+                            )
+                            " (~p. $mappedPage)"
+                        } else ""
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -716,7 +735,7 @@ private fun GoalDetailCard(
                                 )
                                 Spacer(Modifier.width(6.dp))
                                 Text(
-                                    text = "${m.label} • To ${m.unitEnum.shortSingular} ${m.targetValue}",
+                                    text = "${m.label} • To ${m.unitEnum.shortSingular} ${m.targetValue}$pageHint",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
                                     maxLines = 1,

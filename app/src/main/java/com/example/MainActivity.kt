@@ -668,6 +668,8 @@ private fun InkwellAppRoot(
                     existing = editingGoalSnapshot,
                     preselectedBook = editorPreselectedBook,
                     preselectedType = editorPreselectedType,
+                    tocState = goalsState.bookToc,
+                    onLoadBookToc = goalsViewModel::loadBookToc,
                     onOpenPaperbackSync = { targetBook ->
                         paperbackSyncBook = targetBook
                         goalsViewModel.searchPaperbackEditions(targetBook)
@@ -693,10 +695,12 @@ private fun InkwellAppRoot(
                         )
                         showGoalEditor = false
                         editingGoalSnapshot = null
+                        goalsViewModel.clearBookToc()
                     },
                     onDismiss = {
                         showGoalEditor = false
                         editingGoalSnapshot = null
+                        goalsViewModel.clearBookToc()
                     }
                 )
             }

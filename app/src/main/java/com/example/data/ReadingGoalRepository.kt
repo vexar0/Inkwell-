@@ -15,7 +15,9 @@ import com.example.data.local.ReadingProgressLogEntity
 import com.example.data.remote.OpenLibraryRepository
 import com.example.data.remote.PaperbackEditionOption
 import com.example.notifications.GoalNotificationHelper
+import com.example.reader.EpubEngine
 import com.example.widget.InkwellGoalsWidgetUpdater
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -23,12 +25,21 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
+import java.io.File
 
 data class MilestoneDraft(
     val label: String,
     val targetUnit: GoalTargetUnit,
     val targetValue: Int,
     val dueDateEpochDay: Long
+)
+
+data class BookTocChapterOption(
+    val chapterNumber1Based: Int,
+    val title: String,
+    val estimatedPages: Int,
+    val cumulativeEndPage: Int
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -126,6 +137,21 @@ class ReadingGoalRepository(
             }
         }
 
+        // Capture reading already logged earlier today so daily progress only counts reading AFTER goal creation
+        val (baselinePagesToday, baselineChaptersToday) = if (existing != null) {
+            existing.goal.baselinePagesToday to existing.goal.baselineChaptersToday
+        } else {
+            val todaysLogs = goalDao.getRecentLogs(profileId, today)
+                .filter { it.dateEpochDay == today }
+            val scopedLogs = if (goalType.requiresBook && bookId != null) {
+                todaysLogs.filter { it.bookId == bookId }
+            } else {
+                todaysLogs
+            }
+            scopedLogs.sumOf { it.pagesReadDelta }.coerceAtLeast(0) to
+                scopedLogs.sumOf { it.chaptersCompletedDelta }.coerceAtLeast(0)
+        }
+
         val resolvedTitle = title.trim().ifBlank {
             when (goalType) {
                 ReadingGoalType.DAILY_PAGES_ANY -> "Read $targetValue pages daily"
@@ -146,6 +172,8 @@ class ReadingGoalRepository(
             targetUnit = targetUnit.name,
             targetValue = targetValue.coerceAtLeast(1),
             startBaselineValue = baseline,
+            baselinePagesToday = baselinePagesToday,
+            baselineChaptersToday = baselineChaptersToday,
             startDateEpochDay = existing?.goal?.startDateEpochDay ?: today,
             dueDateEpochDay = dueDateEpochDay,
             intervalType = intervalType.name,
@@ -353,6 +381,73 @@ class ReadingGoalRepository(
             printEditionIsbn = isbn
         )
         runCatching { InkwellGoalsWidgetUpdater.refreshAll(context) }
+    }
+
+    suspend fun loadBookTocChapters(book: BookEntity): List<BookTocChapterOption> = withContext(Dispatchers.IO) {
+        if (book.format.equals("pdf", ignoreCase = true)) return@withContext emptyList()
+        val file = File(book.filePath)
+        if (!file.exists()) return@withContext emptyList()
+
+        val parsed = runCatching { EpubEngine.loadBook(context, file) }.getOrNull() ?: return@withContext emptyList()
+        if (parsed.chapters.isEmpty()) return@withContext emptyList()
+
+        val wordCounts = parsed.chapters.map { chapter ->
+            chapter.blocks.sumOf { block ->
+                block.text.split(Regex("\\s+")).count { it.isNotBlank() }
+            }.coerceAtLeast(1)
+        }
+        val totalWords = wordCounts.sum().coerceAtLeast(1)
+        val csv = wordCounts.joinToString(",")
+
+        // Persist chapter word counts so chapter-based goals always map cleanly to accurate page counts
+        runCatching {
+            libraryRepository.updateChapterMetrics(
+                bookId = book.id,
+                wordCount = totalWords,
+                chapterWordCounts = wordCounts
+            )
+        }
+
+        val prefs = preferencesRepository.preferencesFlow.first()
+        val enrichedBook = book.copy(
+            estimatedWordCount = totalWords,
+            chapterWordCountsCsv = csv,
+            totalPages = parsed.chapters.size
+        )
+        val metrics = ReadingGoalEngine.resolveBookMetrics(
+            book = enrichedBook,
+            epubMode = prefs.goals.epubPageMode,
+            wordsPerPage = prefs.goals.wordsPerPage
+        )
+
+        val tocTitleByChapterIdx = parsed.toc.associate { it.chapterIndex to it.title }
+        parsed.chapters.mapIndexed { idx, chapter ->
+            val chapterNum = idx + 1
+            val endPage = ReadingGoalEngine.estimatePageForChapter(
+                book = enrichedBook,
+                chapter1Based = chapterNum,
+                totalPages = metrics.totalPages,
+                totalChapters = parsed.chapters.size
+            )
+            val prevPage = if (chapterNum <= 1) 0 else {
+                ReadingGoalEngine.estimatePageForChapter(
+                    book = enrichedBook,
+                    chapter1Based = chapterNum - 1,
+                    totalPages = metrics.totalPages,
+                    totalChapters = parsed.chapters.size
+                )
+            }
+            val title = tocTitleByChapterIdx[chapter.index]
+                ?.takeIf { it.isNotBlank() }
+                ?: chapter.title.takeIf { it.isNotBlank() }
+                ?: "Chapter $chapterNum"
+            BookTocChapterOption(
+                chapterNumber1Based = chapterNum,
+                title = title,
+                estimatedPages = (endPage - prevPage).coerceAtLeast(1),
+                cumulativeEndPage = endPage
+            )
+        }
     }
 
     suspend fun deleteAllGoalDataForProfile(profileId: Long) {

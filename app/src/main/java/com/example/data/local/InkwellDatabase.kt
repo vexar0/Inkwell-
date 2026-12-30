@@ -17,7 +17,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         GoalMilestoneEntity::class,
         ReadingProgressLogEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class InkwellDatabase : RoomDatabase() {
@@ -138,6 +138,14 @@ abstract class InkwellDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `books` ADD COLUMN `chapterWordCountsCsv` TEXT")
+                db.execSQL("ALTER TABLE `reading_goals` ADD COLUMN `baselinePagesToday` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `reading_goals` ADD COLUMN `baselineChaptersToday` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         private val SEED_DEFAULT_PROFILE_CALLBACK = object : Callback() {
             override fun onCreate(db: SupportSQLiteDatabase) {
                 super.onCreate(db)
@@ -162,7 +170,7 @@ abstract class InkwellDatabase : RoomDatabase() {
                     InkwellDatabase::class.java,
                     "inkwell_library.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .addCallback(SEED_DEFAULT_PROFILE_CALLBACK)
                     .build()
                     .also { INSTANCE = it }

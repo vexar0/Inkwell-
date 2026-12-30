@@ -2,6 +2,7 @@ package com.example.ui.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.BookTocChapterOption
 import com.example.data.GoalPaceStatus
 import com.example.data.GoalStatusSnapshot
 import com.example.data.LibraryRepository
@@ -34,11 +35,19 @@ data class PaperbackSyncState(
     val errorMessage: String? = null
 )
 
+data class BookTocState(
+    val bookId: Long? = null,
+    val isLoading: Boolean = false,
+    val chapters: List<BookTocChapterOption> = emptyList(),
+    val errorMessage: String? = null
+)
+
 data class GoalsUiState(
     val snapshots: List<GoalStatusSnapshot> = emptyList(),
     val books: List<BookEntity> = emptyList(),
     val goalPreferences: GoalPreferences = GoalPreferences(),
     val paperbackSync: PaperbackSyncState = PaperbackSyncState(),
+    val bookToc: BookTocState = BookTocState(),
     val statusMessage: String? = null
 ) {
     val activeDailySnapshots: List<GoalStatusSnapshot>
@@ -83,6 +92,7 @@ class GoalsViewModel(
 ) : ViewModel() {
 
     private val paperbackSyncFlow = MutableStateFlow(PaperbackSyncState())
+    private val bookTocFlow = MutableStateFlow(BookTocState())
     private val statusMessageFlow = MutableStateFlow<String?>(null)
 
     private val booksFlow = preferencesRepository.activeProfileIdFlow
@@ -93,18 +103,26 @@ class GoalsViewModel(
         .map { it.goals }
         .distinctUntilChanged()
 
-    val uiState: StateFlow<GoalsUiState> = combine(
+    private val coreDataFlow = combine(
         goalRepository.observeSnapshotsForActiveProfile(),
         booksFlow,
-        goalPrefsFlow,
+        goalPrefsFlow
+    ) { snapshots, books, goalPrefs ->
+        Triple(snapshots, books, goalPrefs)
+    }
+
+    val uiState: StateFlow<GoalsUiState> = combine(
+        coreDataFlow,
         paperbackSyncFlow,
+        bookTocFlow,
         statusMessageFlow
-    ) { snapshots, books, goalPrefs, syncState, msg ->
+    ) { (snapshots, books, goalPrefs), syncState, tocState, msg ->
         GoalsUiState(
             snapshots = snapshots,
             books = books,
             goalPreferences = goalPrefs,
             paperbackSync = syncState,
+            bookToc = tocState,
             statusMessage = msg
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), GoalsUiState())
@@ -200,6 +218,33 @@ class GoalsViewModel(
 
     fun clearPaperbackSearch() {
         paperbackSyncFlow.value = PaperbackSyncState()
+    }
+
+    fun loadBookToc(book: BookEntity) {
+        if (book.format.equals("pdf", ignoreCase = true)) {
+            bookTocFlow.value = BookTocState(bookId = book.id, isLoading = false, chapters = emptyList())
+            return
+        }
+        val current = bookTocFlow.value
+        if (current.bookId == book.id && current.chapters.isNotEmpty() && !current.isLoading) {
+            return
+        }
+        viewModelScope.launch {
+            bookTocFlow.value = BookTocState(bookId = book.id, isLoading = true)
+            val chapters = goalRepository.loadBookTocChapters(book)
+            bookTocFlow.value = BookTocState(
+                bookId = book.id,
+                isLoading = false,
+                chapters = chapters,
+                errorMessage = if (chapters.isEmpty()) {
+                    "Could not read a Table of Contents for this file."
+                } else null
+            )
+        }
+    }
+
+    fun clearBookToc() {
+        bookTocFlow.value = BookTocState()
     }
 
     fun clearStatusMessage() {
