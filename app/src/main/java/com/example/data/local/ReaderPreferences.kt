@@ -239,13 +239,19 @@ data class ZLibrarySettings(
         get() = (downloadsLimit - downloadsToday).coerceAtLeast(0)
 }
 
+data class UpdatePreferences(
+    val autoCheckOnLaunch: Boolean = true,
+    val skippedVersionTag: String = ""
+)
+
 data class AppPreferences(
     val activeProfileId: Long = InkwellDatabase.DEFAULT_PROFILE_ID,
     val askProfileOnLaunch: Boolean = true,
     val libraryGridView: Boolean = false,
     val display: ReaderDisplaySettings = ReaderDisplaySettings(),
     val buttons: PalmaButtonSettings = PalmaButtonSettings(),
-    val zlibrary: ZLibrarySettings = ZLibrarySettings()
+    val zlibrary: ZLibrarySettings = ZLibrarySettings(),
+    val updates: UpdatePreferences = UpdatePreferences()
 )
 
 class PreferencesRepository(
@@ -311,10 +317,12 @@ class PreferencesRepository(
         const val BT_TURNER = "bt_turner"
         const val TAP_ZONE = "tap_zone"
 
-        // Per-profile Library & Discover preferences
+        // Per-profile Library, Discover & GitHub Update preferences
         const val LIBRARY_GRID_VIEW = "library_grid_view"
         const val OPEN_LIBRARY_ENABLED = "open_library_enabled"
         const val RECENT_SEARCHES = "recent_searches"
+        const val AUTO_CHECK_UPDATES = "auto_check_updates"
+        const val SKIPPED_UPDATE_TAG = "skipped_update_tag"
     }
 
     private fun pStr(profileId: Long, name: String) = stringPreferencesKey("p_${profileId}_$name")
@@ -446,7 +454,11 @@ class PreferencesRepository(
             libraryGridView = p.readBool(profileId, ProfileFieldNames.LIBRARY_GRID_VIEW) ?: false,
             display = readDisplay(p, profileId),
             buttons = readButtons(p, profileId),
-            zlibrary = readZLibrary(p, profileId)
+            zlibrary = readZLibrary(p, profileId),
+            updates = UpdatePreferences(
+                autoCheckOnLaunch = p.readBool(profileId, ProfileFieldNames.AUTO_CHECK_UPDATES) ?: true,
+                skippedVersionTag = p.readStr(profileId, ProfileFieldNames.SKIPPED_UPDATE_TAG) ?: ""
+            )
         )
     }
 
@@ -470,6 +482,20 @@ class PreferencesRepository(
         dataStore.edit { p ->
             val pid = resolveProfileId(p)
             p[pBool(pid, ProfileFieldNames.LIBRARY_GRID_VIEW)] = isGrid
+        }
+    }
+
+    suspend fun setAutoCheckUpdates(enabled: Boolean) {
+        dataStore.edit { p ->
+            val pid = resolveProfileId(p)
+            p[pBool(pid, ProfileFieldNames.AUTO_CHECK_UPDATES)] = enabled
+        }
+    }
+
+    suspend fun setSkippedUpdateTag(tag: String) {
+        dataStore.edit { p ->
+            val pid = resolveProfileId(p)
+            p[pStr(pid, ProfileFieldNames.SKIPPED_UPDATE_TAG)] = tag.trim()
         }
     }
 

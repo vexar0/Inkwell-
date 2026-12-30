@@ -13,13 +13,29 @@ android {
   compileSdk { version = release(37) { minorApiLevel = 0 } }
 
   defaultConfig {
+    val ciVersionName = providers.gradleProperty("appVersionName").orNull?.takeIf { it.isNotBlank() }
+    val ciVersionCode = providers.gradleProperty("appVersionCode").orNull?.toIntOrNull()
+
     applicationId = "com.aistudio.applet.vlxdtp"
     minSdk = 24
     targetSdk = 37
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = ciVersionCode ?: 1
+    versionName = ciVersionName ?: "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+  }
+
+  // Opt-in ABI splits for CI releases (-PenableAbiSplits=true).
+  // Produces arm64-v8a (Boox Palma 2 Pro) and universal APKs without changing default local builds.
+  if (providers.gradleProperty("enableAbiSplits").orNull.toBoolean()) {
+    splits {
+      abi {
+        isEnable = true
+        reset()
+        include("arm64-v8a")
+        isUniversalApk = true
+      }
+    }
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,

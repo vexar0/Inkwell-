@@ -1,0 +1,190 @@
+name: Release APKs
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Release tag (e.g. v1.0.1)"
+        required: true
+        type: string
+      prerelease:
+        description: "Mark as prerelease"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    name: Build Signed APKs & Publish Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Determine release version
+        id: version
+        env:
+          INPUT_TAG: ${{ inputs.tag_name }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          REF_NAME: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
+            PRERELEASE="$INPUT_PRERELEASE"
+          else
+            TAG="$REF_NAME"
+            if echo "$TAG" | grep -qiE '(alpha|beta|rc|pre)'; then
+              PRERELEASE="true"
+            else
+              PRERELEASE="false"
+            fi
+          fi
+
+          VERSION_NAME="${TAG#v}"
+          VERSION_NAME="${VERSION_NAME#V}"
+          CORE_VERSION="${VERSION_NAME%%-*}"
+          CORE_VERSION="${CORE_VERSION%%+*}"
+
+          IFS='.' read -r MAJOR MINOR PATCH <<< "$CORE_VERSION"
+          MAJOR="${MAJOR:-0}"
+          MINOR="${MINOR:-0}"
+          PATCH="${PATCH:-0}"
+
+          if echo "$MAJOR$MINOR$PATCH" | grep -qE '^[0-9]+$'; then
+            VERSION_CODE=$(( MAJOR * 10000 + MINOR * 100 + PATCH ))
+          else
+            VERSION_CODE=$(( 100 + RUN_NUMBER ))
+          fi
+          if [ "$VERSION_CODE" -lt 1 ]; then
+            VERSION_CODE=1
+          fi
+
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
+          echo "Prepared release $TAG (versionName=$VERSION_NAME, versionCode=$VERSION_CODE, prerelease=$PRERELEASE)"
+
+      - name: Verify signing secrets and decode release keystore
+        id: signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$STORE_PASSWORD" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::Missing required GitHub Secrets: KEYSTORE_BASE64, STORE_PASSWORD, and KEY_PASSWORD."
+            exit 1
+          fi
+
+          KEYSTORE_FILE="$RUNNER_TEMP/release.jks"
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$KEYSTORE_FILE"
+          chmod 600 "$KEYSTORE_FILE"
+
+          # Verify the keystore contains the "upload" alias expected by app/build.gradle.kts
+          if ! keytool -list -keystore "$KEYSTORE_FILE" -storepass "$STORE_PASSWORD" -alias upload >/dev/null 2>&1; then
+            echo "::error::Decoded keystore does not contain alias 'upload' or STORE_PASSWORD is invalid."
+            exit 1
+          fi
+
+          echo "keystore_path=$KEYSTORE_FILE" >> "$GITHUB_OUTPUT"
+
+      - name: Make gradlew executable
+        run: chmod +x gradlew
+
+      - name: Run unit tests
+        run: ./gradlew :app:testDebugUnitTest --no-daemon
+
+      - name: Build signed arm64-v8a and universal release APKs
+        env:
+          KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          ./gradlew :app:assembleRelease \
+            -PenableAbiSplits=true \
+            -PappVersionName="${{ steps.version.outputs.version_name }}" \
+            -PappVersionCode="${{ steps.version.outputs.version_code }}" \
+            --no-daemon
+
+      - name: Stage release APKs and SHA-256 checksums
+        id: artifacts
+        run: |
+          TAG="${{ steps.version.outputs.tag }}"
+          OUT_DIR="$RUNNER_TEMP/release-assets"
+          APK_DIR="app/build/outputs/apk/release"
+          mkdir -p "$OUT_DIR"
+
+          ARM64_APK="$APK_DIR/app-arm64-v8a-release.apk"
+          UNIVERSAL_APK="$APK_DIR/app-universal-release.apk"
+
+          if [ ! -f "$ARM64_APK" ] || [ ! -f "$UNIVERSAL_APK" ]; then
+            echo "::error::Expected APKs not found in $APK_DIR. Contents:"
+            ls -la "$APK_DIR" || true
+            exit 1
+          fi
+
+          cp "$ARM64_APK" "$OUT_DIR/Inkwell-${TAG}-arm64-v8a.apk"
+          cp "$UNIVERSAL_APK" "$OUT_DIR/Inkwell-${TAG}-universal.apk"
+
+          (
+            cd "$OUT_DIR"
+            sha256sum "Inkwell-${TAG}-arm64-v8a.apk" "Inkwell-${TAG}-universal.apk" > "Inkwell-${TAG}-SHA256SUMS.txt"
+          )
+
+          ls -lh "$OUT_DIR"
+          echo "out_dir=$OUT_DIR" >> "$GITHUB_OUTPUT"
+
+      - name: Upload APKs as workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: inkwell-${{ steps.version.outputs.tag }}-apks
+          path: ${{ steps.artifacts.outputs.out_dir }}/*
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: Inkwell ${{ steps.version.outputs.tag }}
+          prerelease: ${{ steps.version.outputs.prerelease == 'true' }}
+          generate_release_notes: true
+          files: |
+            ${{ steps.artifacts.outputs.out_dir }}/Inkwell-${{ steps.version.outputs.tag }}-arm64-v8a.apk
+            ${{ steps.artifacts.outputs.out_dir }}/Inkwell-${{ steps.version.outputs.tag }}-universal.apk
+            ${{ steps.artifacts.outputs.out_dir }}/Inkwell-${{ steps.version.outputs.tag }}-SHA256SUMS.txt
+          body: |
+            ### Downloads
+            - **`Inkwell-${{ steps.version.outputs.tag }}-arm64-v8a.apk`** — Recommended for **Boox Palma 2 Pro** and modern 64-bit ARM Android devices (smaller download).
+            - **`Inkwell-${{ steps.version.outputs.tag }}-universal.apk`** — Compatible with all Android ABIs.
+            - **`Inkwell-${{ steps.version.outputs.tag }}-SHA256SUMS.txt`** — SHA-256 verification checksums.
+
+      - name: Clean up decoded release keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks"

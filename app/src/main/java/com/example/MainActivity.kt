@@ -60,6 +60,7 @@ import com.example.di.AppContainer
 import com.example.ui.components.EInkFullRefreshOverlay
 import com.example.ui.screens.ButtonsScreen
 import com.example.ui.screens.DiscoverScreen
+import com.example.ui.screens.GitHubReleaseUpdateSheet
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.ProfileAvatarTile
 import com.example.ui.screens.ProfileEditorSheet
@@ -76,6 +77,8 @@ import com.example.ui.viewmodel.LibraryViewModel
 import com.example.ui.viewmodel.ProfileUiState
 import com.example.ui.viewmodel.ProfileViewModel
 import com.example.ui.viewmodel.SettingsViewModel
+import com.example.ui.viewmodel.UpdateUiState
+import com.example.ui.viewmodel.UpdateViewModel
 
 private enum class InkwellTab(
     val route: String,
@@ -119,16 +122,25 @@ class MainActivity : ComponentActivity() {
 private fun InkwellAppRoot(container: AppContainer) {
     val factory = remember(container) { InkwellViewModelFactory(container) }
     val profileViewModel: ProfileViewModel = viewModel(factory = factory)
+    val updateViewModel: UpdateViewModel = viewModel(factory = factory)
     val libraryViewModel: LibraryViewModel = viewModel(factory = factory)
     val discoverViewModel: DiscoverViewModel = viewModel(factory = factory)
     val settingsViewModel: SettingsViewModel = viewModel(factory = factory)
 
     val profileState by profileViewModel.uiState.collectAsStateWithLifecycle()
+    val updateState by updateViewModel.uiState.collectAsStateWithLifecycle()
     val prefs by settingsViewModel.preferences.collectAsStateWithLifecycle()
 
     // Keep HardwareKeyController synchronized with the active profile's button mappings
     LaunchedEffect(prefs.buttons) {
         container.hardwareKeyController.currentSettings = prefs.buttons
+    }
+
+    // Automatically check GitHub Releases once per session after profile is ready
+    LaunchedEffect(profileState.isReady) {
+        if (profileState.isReady) {
+            updateViewModel.runAutoCheckIfEnabled()
+        }
     }
 
     var currentTab by remember { mutableStateOf(InkwellTab.LIBRARY) }
@@ -283,9 +295,11 @@ private fun InkwellAppRoot(container: AppContainer) {
                                             MainTabContent(
                                                 currentTab = currentTab,
                                                 profileState = profileState,
+                                                updateState = updateState,
                                                 libraryViewModel = libraryViewModel,
                                                 discoverViewModel = discoverViewModel,
                                                 settingsViewModel = settingsViewModel,
+                                                updateViewModel = updateViewModel,
                                                 container = container,
                                                 prefs = prefs,
                                                 onOpenBook = { activeBookId = it },
@@ -356,9 +370,11 @@ private fun InkwellAppRoot(container: AppContainer) {
                                     MainTabContent(
                                         currentTab = currentTab,
                                         profileState = profileState,
+                                        updateState = updateState,
                                         libraryViewModel = libraryViewModel,
                                         discoverViewModel = discoverViewModel,
                                         settingsViewModel = settingsViewModel,
+                                        updateViewModel = updateViewModel,
                                         container = container,
                                         prefs = prefs,
                                         onOpenBook = { activeBookId = it },
@@ -460,6 +476,20 @@ private fun InkwellAppRoot(container: AppContainer) {
                 )
             }
 
+            // GitHub Release Update Sheet with in-app APK download & Package Installer handoff
+            val availableRelease = updateState.availableRelease
+            if (updateState.showUpdateSheet && availableRelease != null) {
+                GitHubReleaseUpdateSheet(
+                    currentVersion = updateState.currentVersion,
+                    release = availableRelease,
+                    downloadState = updateState.downloadState,
+                    onStartDownload = updateViewModel::startApkDownload,
+                    onCancelDownload = updateViewModel::cancelApkDownload,
+                    onSkipVersion = { updateViewModel.skipVersion(availableRelease.tagName) },
+                    onDismiss = updateViewModel::dismissUpdateSheet
+                )
+            }
+
             // Global E-Ink Full-Refresh anti-ghosting pulse
             EInkFullRefreshOverlay(triggerToken = refreshTriggerToken)
         }
@@ -470,9 +500,11 @@ private fun InkwellAppRoot(container: AppContainer) {
 private fun MainTabContent(
     currentTab: InkwellTab,
     profileState: ProfileUiState,
+    updateState: UpdateUiState,
     libraryViewModel: LibraryViewModel,
     discoverViewModel: DiscoverViewModel,
     settingsViewModel: SettingsViewModel,
+    updateViewModel: UpdateViewModel,
     container: AppContainer,
     prefs: com.example.data.local.AppPreferences,
     onOpenBook: (Long) -> Unit,
@@ -487,6 +519,9 @@ private fun MainTabContent(
         InkwellTab.LIBRARY -> LibraryScreen(
             viewModel = libraryViewModel,
             activeProfile = profileState.activeProfile,
+            updateState = updateState,
+            onOpenUpdateSheet = updateViewModel::openUpdateSheet,
+            onDismissUpdateBanner = updateViewModel::dismissBannerForSession,
             onOpenBook = onOpenBook,
             onGoToArchive = { onSwitchTab(InkwellTab.DISCOVER) },
             onOpenProfileSwitcher = onOpenQuickSwitcher,
@@ -507,6 +542,12 @@ private fun MainTabContent(
         InkwellTab.SETTINGS -> SettingsScreen(
             viewModel = settingsViewModel,
             profileState = profileState,
+            updateState = updateState,
+            onCheckForUpdates = { updateViewModel.checkForUpdates(userInitiated = true) },
+            onOpenUpdateSheet = updateViewModel::openUpdateSheet,
+            onStartApkDownload = updateViewModel::startApkDownload,
+            onCancelApkDownload = updateViewModel::cancelApkDownload,
+            onToggleAutoCheckUpdates = updateViewModel::setAutoCheckOnLaunch,
             onSwitchProfile = { onOpenProfileGate(false) },
             onManageProfiles = { onOpenProfileGate(true) },
             onEditActiveProfile = onEditActiveProfile,

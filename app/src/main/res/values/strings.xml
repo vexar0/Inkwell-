@@ -19,4 +19,6 @@
     <string name="profile_manage_title">Manage Profiles</string>
     <string name="profile_switch_desc">Switch reader profile</string>
     <string name="profile_add_label">Add Profile</string>
+    <string name="update_check_title">App Updates</string>
+    <string name="update_open_github">Open Release on GitHub</string>
 </resources>

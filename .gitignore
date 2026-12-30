@@ -17,3 +17,12 @@ local.properties
 .env
 debug.keystore
 .android-preview/
+
+# Keystores and signing credentials
+*.jks
+*.keystore
+keystore.properties
+*.jks.base64
+*.keystore.base64
+release.keystore*
+

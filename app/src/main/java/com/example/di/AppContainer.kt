@@ -5,6 +5,7 @@ import com.example.data.LibraryRepository
 import com.example.data.ProfileRepository
 import com.example.data.local.InkwellDatabase
 import com.example.data.local.PreferencesRepository
+import com.example.data.remote.GitHubUpdateRepository
 import com.example.data.remote.OpenLibraryRepository
 import com.example.data.remote.ZLibraryRepository
 import com.example.reader.HardwareKeyController
@@ -26,5 +27,6 @@ class AppContainer(context: Context) {
     )
     val zLibraryRepository = ZLibraryRepository(appContext)
     val openLibraryRepository = OpenLibraryRepository()
+    val gitHubUpdateRepository = GitHubUpdateRepository(appContext)
     val hardwareKeyController = HardwareKeyController(appScope)
 }

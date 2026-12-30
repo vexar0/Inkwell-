@@ -84,6 +84,7 @@ import com.example.ui.components.formatFileSize
 import com.example.ui.theme.LocalInkwellColors
 import com.example.ui.viewmodel.LibraryFilter
 import com.example.ui.viewmodel.LibraryViewModel
+import com.example.ui.viewmodel.UpdateUiState
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -91,6 +92,9 @@ import kotlin.math.roundToInt
 fun LibraryScreen(
     viewModel: LibraryViewModel,
     activeProfile: UserProfileEntity?,
+    updateState: UpdateUiState = UpdateUiState(),
+    onOpenUpdateSheet: () -> Unit = {},
+    onDismissUpdateBanner: () -> Unit = {},
     onOpenBook: (Long) -> Unit,
     onGoToArchive: () -> Unit,
     onOpenProfileSwitcher: () -> Unit,
@@ -199,6 +203,18 @@ fun LibraryScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 4.dp)
                     .testTag("library_search_input")
+            )
+        }
+
+        // GitHub Release Update Banner (when a newer release is available & not skipped)
+        val bannerRelease = updateState.availableRelease
+        if (updateState.shouldShowBanner && bannerRelease != null) {
+            UpdateAvailableBanner(
+                currentVersion = updateState.currentVersion,
+                release = bannerRelease,
+                downloadState = updateState.downloadState,
+                onInspectUpdate = onOpenUpdateSheet,
+                onDismiss = onDismissUpdateBanner
             )
         }
 

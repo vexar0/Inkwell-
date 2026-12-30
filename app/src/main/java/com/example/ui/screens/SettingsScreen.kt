@@ -63,11 +63,18 @@ import com.example.ui.theme.EInkThemeMode
 import com.example.ui.theme.LocalInkwellColors
 import com.example.ui.viewmodel.ProfileUiState
 import com.example.ui.viewmodel.SettingsViewModel
+import com.example.ui.viewmodel.UpdateUiState
 
 @Composable
 fun SettingsScreen(
     viewModel: SettingsViewModel,
     profileState: ProfileUiState,
+    updateState: UpdateUiState = UpdateUiState(),
+    onCheckForUpdates: () -> Unit = {},
+    onOpenUpdateSheet: () -> Unit = {},
+    onStartApkDownload: () -> Unit = {},
+    onCancelApkDownload: () -> Unit = {},
+    onToggleAutoCheckUpdates: (Boolean) -> Unit = {},
     onSwitchProfile: () -> Unit,
     onManageProfiles: () -> Unit,
     onEditActiveProfile: () -> Unit,
@@ -650,6 +657,19 @@ fun SettingsScreen(
                         }
                     }
                 }
+            }
+
+            // GitHub Releases Update Checker & In-App APK Downloader (vexar0/Inkwell-)
+            item {
+                GitHubUpdateCard(
+                    state = updateState,
+                    profileLabel = profileLabel,
+                    onCheckNow = onCheckForUpdates,
+                    onOpenReleaseSheet = onOpenUpdateSheet,
+                    onStartDownload = onStartApkDownload,
+                    onCancelDownload = onCancelApkDownload,
+                    onToggleAutoCheck = onToggleAutoCheckUpdates
+                )
             }
 
             // Boox Palma 2 Pro OS Setup Tips

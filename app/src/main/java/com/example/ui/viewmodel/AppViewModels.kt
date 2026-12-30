@@ -952,6 +952,11 @@ class InkwellViewModelFactory(private val container: AppContainer) : ViewModelPr
         return when {
             modelClass.isAssignableFrom(ProfileViewModel::class.java) ->
                 ProfileViewModel(container.profileRepository) as T
+            modelClass.isAssignableFrom(UpdateViewModel::class.java) ->
+                UpdateViewModel(
+                    container.gitHubUpdateRepository,
+                    container.preferencesRepository
+                ) as T
             modelClass.isAssignableFrom(LibraryViewModel::class.java) ->
                 LibraryViewModel(
                     container.libraryRepository,
